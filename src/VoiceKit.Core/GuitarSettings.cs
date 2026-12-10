@@ -38,6 +38,8 @@ public sealed record GuitarSettings
     /// <summary>Legacy single effect; only read while <see cref="ChainVersion"/> is 0.</summary>
     public GuitarEffect Effect { get; init; }
 
+    /// <summary>Master dry/wet for the whole chain; 1 = all slots as configured.</summary>
+    public double Mix { get; init; } = 1;
     /// <summary>STFT size used when the Pitch slot is active. Larger refuses transients better.</summary>
     public int WindowSize { get; init; } = 1024;
     public double PitchSemitones { get; init; }
@@ -96,6 +98,7 @@ public sealed record GuitarSettings
     public GuitarSettings Validated() => this with
     {
         ChainVersion = Math.Clamp(ChainVersion, 0, 1),
+        Mix = Safe(Mix, 0, 1, 1),
         Stages = (GuitarStages)((int)Stages & (int)AllStages),
         WindowSize = GuitarLatency.NormalizeWindow(WindowSize),
         PitchSemitones = Safe(PitchSemitones, -12, 12, 0),
