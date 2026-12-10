@@ -84,12 +84,16 @@ public class GuitarTests
         graph.SetPanic(false);
         graph.SetMuted(true);
         graph.BeginBlock();
-        // Mute fades the send over ~50 ms so a delay line does not click; check the settled state.
-        for (int i = 0; i < 20000; i++) graph.Process(.4f, out _, out _);
-        float muted = 1, mutedMonitor = 1;
-        for (int i = 0; i < 4800; i++) graph.Process(.4f, out muted, out mutedMonitor);
-        Assert.InRange(Math.Abs(muted), 0, .001);
-        Assert.InRange(Math.Abs(mutedMonitor), 0, .001);
+        // Mute fades the send over ~50 ms, then the 340 ms delay line still has to drain its tail.
+        // A constant input keeps feeding the line through the fade, so give the tail time to die.
+        for (int i = 0; i < SoundMixer.SampleRate; i++) graph.Process(.4f, out _, out _);
+        float peak = 0;
+        for (int i = 0; i < 4800; i++)
+        {
+            graph.Process(.4f, out float transmission, out float monitor);
+            peak = Math.Max(peak, Math.Max(Math.Abs(transmission), Math.Abs(monitor)));
+        }
+        Assert.InRange(peak, 0, .001);
     }
 
     [Fact]
@@ -285,13 +289,16 @@ public class GuitarTests
         var graph = new GuitarGraph();
         graph.Publish(settings);
         graph.BeginBlock();
-        Assert.Equal(GuitarSettings.AllStages, graph.CurrentStages);
+        // CurrentStages is what will actually run, so Pitch (0 st here) is legitimately bypassed;
+        // latency still has to account for the window that slot would use.
+        Assert.Equal(GuitarSettings.AllStages & ~GuitarStages.Pitch, graph.CurrentStages);
         Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, graph.LatencySamples);
         // Reported state must be available right after BeginBlock, not only after the first Process call.
         var fresh = new GuitarGraph();
-        fresh.Publish(settings);
+        fresh.Publish(settings with { PitchSemitones = -5 });
         fresh.BeginBlock();
         Assert.Equal(GuitarSettings.AllStages, fresh.CurrentStages);
+        Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, fresh.LatencySamples);
     }
 
     [Fact]

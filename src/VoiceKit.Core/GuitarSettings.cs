@@ -64,10 +64,16 @@ public sealed record GuitarSettings
     public double DelayMix { get; init; } = .28;
     public double ReverbSize { get; init; } = .55;
     public double ReverbMix { get; init; } = .3;
-    /// <summary>-80 dB disables the gate; anything above closes on quiet input.</summary>
-    public double GateThresholdDb { get; init; } = -70;
-    /// <summary>Low cut before the chain. 20 Hz is effectively off; 80-160 Hz removes boom/rumble.</summary>
-    public double HighPassHz { get; init; } = 20;
+    /// <summary>
+    /// -80 dB disables the gate. The drive stage amplifies whatever is left above the threshold by roughly
+    /// 20-30 dB, so set this just above the noise floor: every dB lower is noise pushed into distortion.
+    /// </summary>
+    public double GateThresholdDb { get; init; } = -60;
+    /// <summary>
+    /// Low cut before the gate and the chain, in Hz. 80-160 Hz removes rumble and desk noise; keeping it
+    /// in front of the gate means the gate sees the instrument, not the room's low-frequency mud.
+    /// </summary>
+    public double HighPassHz { get; init; } = 80;
     public double InputGain { get; init; } = 1;
     public double OutputGain { get; init; } = 1;
     public bool MonitorProcessed { get; init; } = true;
@@ -122,8 +128,8 @@ public sealed record GuitarSettings
         DelayMix = Safe(DelayMix, 0, 1, .28),
         ReverbSize = Safe(ReverbSize, 0, .9, .55),
         ReverbMix = Safe(ReverbMix, 0, 1, .3),
-        GateThresholdDb = Safe(GateThresholdDb, -80, -30, -70),
-        HighPassHz = Safe(HighPassHz, 20, 400, 20),
+        GateThresholdDb = Safe(GateThresholdDb, -80, -30, -60),
+        HighPassHz = Safe(HighPassHz, 20, 400, 80),
         InputGain = Safe(InputGain, 0, 8, 1),
         OutputGain = Safe(OutputGain, 0, 2, 1),
         Effect = Enum.IsDefined(Effect) ? Effect : GuitarEffect.Clean
