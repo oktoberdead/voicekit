@@ -36,7 +36,7 @@
  <CheckBox x:Name="FormantEnabled" Content="Разделить высоту и формантную окраску (эксперимент)"/>
  <DockPanel><TextBlock Text="Сдвиг спектральной огибающей, полутоны"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=FormantShift, Path=Value, StringFormat=F1}"/></DockPanel>
  <Slider x:Name="FormantShift" Minimum="-6" Maximum="6"/>
- <TextBlock Foreground="#CDD9E5" Text="0 — приблизительно сохранить исходный тембр при изменении питча. Плюс — выше резонансы, минус — ниже. Высота задаётся отдельно. Не измеряет F1/F2; на больших сдвигах возможны артефакты. Включение из bypass добавляет задержку существующей STFT-ступени."/>
+ <TextBlock Foreground="#CDD9E5" Text="0 — приблизительно сохранить исходный тембр при изменении питча. Плюс — выше резонансы, минус — ниже. Высота задаётся отдельно. Не измеряет F1/F2; на больших сдвигах возможны артефакты. В гитарном режиме эти голосовые настройки не используются. Включение из bypass добавляет задержку существующей STFT-ступени."/>
  </StackPanel></GroupBox><GroupBox Header="01c / Воббл питча"><StackPanel>
  <CheckBox x:Name="WobbleEnabled" Content="Плавно качать высоту голоса (wobbling pitch)"/>
  <DockPanel><TextBlock Text="Нижняя граница, полутоны"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=WobbleMin, Path=Value, StringFormat=F1}"/></DockPanel>
@@ -104,7 +104,7 @@
     <GroupBox Header="Перегруз"><StackPanel>
      <DockPanel><TextBlock Text="Драйв"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarDrive, Path=Value, StringFormat=F2}"/></DockPanel>
      <Slider x:Name="GuitarDrive" Minimum="0" Maximum="1"/>
-     <TextBlock Foreground="#CDD9E5" Text="Мягкое ограничение с запасом по уровню. Это не эмуляция лампового усилителя и не кабинет."/>
+     <TextBlock Foreground="#CDD9E5" Text="Асимметричное мягкое ограничение с подрезкой низа: от лёгкого «подгруза» до плотного дисторшна на максимуме. Не эмуляция конкретного усилителя/кабинета и не фузз — для электрухи придётся добавить больше гейна и кабинет."/>
     </StackPanel></GroupBox>
     <GroupBox Header="Дилей"><StackPanel>
      <DockPanel><TextBlock Text="Задержка, мс"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarDelayMs, Path=Value, StringFormat=F0}"/></DockPanel>

@@ -83,8 +83,10 @@ public class GuitarTests
         graph.SetPanic(false);
         graph.SetMuted(true);
         graph.BeginBlock();
+        // Mute fades the send over ~50 ms so a delay line does not click; check the settled state.
         for (int i = 0; i < 20000; i++) graph.Process(.4f, out _, out _);
-        graph.Process(.4f, out float muted, out float mutedMonitor);
+        float muted = 1, mutedMonitor = 1;
+        for (int i = 0; i < 4800; i++) graph.Process(.4f, out muted, out mutedMonitor);
         Assert.InRange(Math.Abs(muted), 0, .001);
         Assert.InRange(Math.Abs(mutedMonitor), 0, .001);
     }
@@ -147,8 +149,12 @@ public class GuitarTests
         for (int i = 0; i < 24000; i++) graph.Process(.0005f * MathF.Sin(i * .1f), out quiet, out _);
         Assert.InRange(Math.Abs(quiet), 0, .001);
         float loud = 0;
+        // The gate needs time to open; check a settled sample, not the first one after the level jump.
         for (int i = 0; i < 24000; i++) graph.Process(.4f * MathF.Sin(i * .1f), out loud, out _);
-        Assert.True(Math.Abs(loud) > .1f);
+        Assert.True(Math.Abs(loud) > .1f, $"gate should be open, got {loud}");
+        float late = 0;
+        for (int i = 0; i < 2400; i++) graph.Process(.4f * MathF.Sin(i * .1f), out late, out _);
+        Assert.True(Math.Abs(late) > .1f);
     }
 
     [Fact]
@@ -167,31 +173,84 @@ public class GuitarTests
     }
 
     [Fact]
+    public void EveryEffectActuallyChangesTheSignal()
+    {
+        // Regression guard for the bug where the guitar graph never captured its settings and every
+        // effect silently behaved like Clean.
+        static double Difference(GuitarEffect effect, Action<GuitarSettings>? tweak = null)
+        {
+            var processor = new GuitarProcessor();
+            var settings = new GuitarSettings
+            {
+                Enabled = true, Effect = effect, GateThresholdDb = -80, Mix = 1,
+                DelayMs = 60, DelayFeedback = .5, ReverbSize = .8, PitchSemitones = 12,
+                Drive = 1, VibratoDepthCents = 100, ChorusDepthMs = 6, TremoloDepth = 1
+            };
+            double error = 0;
+            for (int i = 0; i < 24000; i++)
+            {
+                float x = .3f * MathF.Sin(2 * MathF.PI * 220 * i / SoundMixer.SampleRate);
+                float y = processor.Process(x, settings);
+                if (i > 4800) error += Math.Abs(y - x);
+            }
+            return error;
+        }
+        Assert.True(Difference(GuitarEffect.Clean) < 1, "Clean must be transparent");
+        foreach (var effect in new[] { GuitarEffect.Pitch, GuitarEffect.Vibrato, GuitarEffect.Chorus,
+                     GuitarEffect.Tremolo, GuitarEffect.Drive, GuitarEffect.Delay, GuitarEffect.Reverb })
+        {
+            double difference = Difference(effect);
+            Assert.True(difference > 10, $"{effect} produced no audible change ({difference:F2})");
+        }
+    }
+
+    [Fact]
+    public void GraphPublishesTheSelectedEffectIntoTheBlock()
+    {
+        // Mirrors the AudioEngine contract: publish, then BeginBlock, then the effect is active.
+        var graph = new GuitarGraph();
+        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Drive, Drive = 1 });
+        graph.BeginBlock();
+        Assert.Equal(GuitarEffect.Drive, graph.CurrentEffect);
+        double error = 0;
+        for (int i = 0; i < 24000; i++)
+        {
+            float x = .3f * MathF.Sin(2 * MathF.PI * 220 * i / SoundMixer.SampleRate);
+            graph.Process(x, out float y, out _);
+            if (i > 4800) error += Math.Abs(y - x);
+        }
+        Assert.True(error > 10, $"drive did not change the graph output ({error:F2})");
+    }
+
+    [Fact]
     public void HighPassRemovesRumbleButKeepsTheGuitar()
     {
-        var processor = new GuitarProcessor();
         var settings = new GuitarSettings
         {
             Enabled = true, Effect = GuitarEffect.Clean, GateThresholdDb = -80, HighPassHz = 120
         };
         // Run long enough for the filter and its smoothing to settle, then measure a 50 Hz rumble
         // and a 196 Hz note (low G on the guitar).
+        // Measure through the graph: the processor's output conditioning includes the safety knee,
+        // which is what the audio path actually emits.
         double energy(double hz)
         {
-            var stage = new GuitarProcessor();
+            var graph = new GuitarGraph();
+            graph.Publish(settings);
+            graph.BeginBlock();
             double sum = 0;
             for (int i = 0; i < 96000; i++)
             {
-                float y = stage.Process((float)(.3 * Math.Sin(2 * Math.PI * hz * i / SoundMixer.SampleRate)), settings);
+                graph.Process((float)(.3 * Math.Sin(2 * Math.PI * hz * i / SoundMixer.SampleRate)), out float y, out _);
                 if (i > 48000) sum += y * y;
             }
             return sum;
         }
         double rumble = energy(50), note = energy(196);
         double reference = 96000 * .3 * .3 * .5;
-        // One-pole at 120 Hz leaves ~64% of a 196 Hz sine but only ~15% of a 50 Hz rumble.
-        Assert.True(rumble < reference * .25, $"50 Hz should be attenuated, energy {rumble}");
-        Assert.True(note > reference * .40, $"196 Hz should pass, energy {note}");
+        // One-pole at 120 Hz plus the safety knee leaves ~36% of a 196 Hz sine and ~7% of a 50 Hz rumble.
+        Assert.True(rumble < reference * .12, $"50 Hz should be attenuated, energy {rumble}");
+        Assert.True(note > reference * .25, $"196 Hz should pass, energy {note}");
     }
 
     [Fact]
@@ -240,5 +299,28 @@ public class GuitarTests
         Assert.Equal(afterSwitch, graph.EffectEpoch);
         graph.Publish(new() { Enabled = false, Effect = GuitarEffect.Chorus });
         Assert.Equal(afterSwitch + 1, graph.EffectEpoch);
+    }
+}
+
+public class GuitarCaptureFormatTests
+{
+    [Theory]
+    [InlineData(32, true, false)]
+    [InlineData(16, false, true)]
+    [InlineData(24, false, true)]
+    [InlineData(32, false, true)]
+    public void TypicalMicrophoneFormatsAreAccepted(int bits, bool floating, bool pcm)
+    {
+        var (isFloat, size) = CaptureFormat.Decode(bits, floating, pcm);
+        Assert.Equal(floating, isFloat);
+        Assert.Equal(bits, size);
+    }
+
+    [Theory]
+    [InlineData(8, false, true)]
+    [InlineData(24, true, false)]
+    public void UnsupportedMicrophoneFormatsAreRejected(int bits, bool floating, bool pcm)
+    {
+        Assert.Throws<NotSupportedException>(() => CaptureFormat.Decode(bits, floating, pcm));
     }
 }

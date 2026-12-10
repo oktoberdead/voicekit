@@ -25,7 +25,7 @@ public sealed class GuitarProcessor
 
     public GuitarEffect CurrentEffect => _effect;
 
-    public float Process(float input, in GuitarSettings settings)
+    public float Process(float input, in GuitarSettings settings, float send = 1)
     {
         input = float.IsFinite(input) ? Math.Clamp(input, -8, 8) : 0;
         DspMath.Smooth(ref _inputGain, settings.InputGain);
@@ -61,11 +61,12 @@ public sealed class GuitarProcessor
                 wet = _drive.Process(dry, settings.Drive);
                 break;
             // Delay and reverb keep the dry signal and add a wet send.
+            // The send is gated by mute; the effect keeps running so its tail decays instead of clicking.
             case GuitarEffect.Delay:
-                wet = dry + _delay.Process(dry, settings.DelayMs, settings.DelayFeedback) * _mix;
+                wet = dry * send + _delay.Process(dry * send, settings.DelayMs, settings.DelayFeedback) * _mix;
                 break;
             case GuitarEffect.Reverb:
-                wet = dry + _reverb.Process(dry, settings.ReverbSize) * _mix;
+                wet = dry * send + _reverb.Process(dry * send, settings.ReverbSize) * _mix;
                 break;
             default:
                 wet = dry;
@@ -311,18 +312,28 @@ internal sealed class GuitarTremolo
     }
 }
 
-/// <summary>Bounded soft saturation with a gentle low-pass, always attenuated: output stays below ~0.8.</summary>
+/// <summary>
+/// Amplifier-style saturation: push, asymmetric clip, then remove the low end that would otherwise
+/// turn chords to mud. Level is compensated so the slider changes character, not loudness.
+/// </summary>
 internal sealed class GuitarDrive
 {
-    private float _amount = .35f, _low;
+    private float _amount, _low, _makeup = 1;
 
     public float Process(float input, double drive)
     {
-        DspMath.Smooth(ref _amount, drive);
-        float gain = 1 + _amount * 24;
-        float shaped = MathF.Tanh(input * gain) / MathF.Tanh(gain) * .8f;
-        _low += .12f * (shaped - _low);
-        return DspMath.Protect(_low);
+        DspMath.Smooth(ref _amount, drive, .002f);
+        float amount = Math.Clamp(_amount, 0, 1);
+        DspMath.Smooth(ref _makeup, .3f + amount * .55f, .002f);
+        float gain = 1f + amount * 48f;
+        float pushed = input * gain;
+        // Asymmetry adds even harmonics, which is what makes it sound like an amp rather than a limiter.
+        float biased = pushed + .12f * pushed * pushed;
+        float shaped = MathF.Tanh(biased);
+        // Keep ~90 Hz and up: a guitar's low end under distortion is mostly rumble.
+        _low += .012f * (shaped - _low);
+        float highPassed = shaped - _low;
+        return DspMath.Protect(highPassed * _makeup);
     }
 }
 
@@ -358,11 +369,11 @@ internal sealed class GuitarReverb
         private readonly float[] _buffer = new float[length];
         private int _index;
         private float _low;
-        public float Process(float input, float feedback)
+        public float Process(float input, float feedback, float damping)
         {
             float y = _buffer[_index];
-            _low += .4f * (y - _low);
-            _buffer[_index] = input + _low * feedback;
+            _low += damping * (y - _low);
+            _buffer[_index] = Math.Clamp(input + _low * feedback, -4, 4);
             _index = (_index + 1) % _buffer.Length;
             return y;
         }
@@ -382,15 +393,18 @@ internal sealed class GuitarReverb
     }
     private readonly Comb[] _combs = [new(1201), new(1327), new(1453), new(1571)];
     private readonly AllPass[] _diffusers = [new(211), new(547)];
-    private float _feedback = .74f;
+    private float _feedback = .85f, _damping = .3f;
 
     public float Process(float input, double size)
     {
-        DspMath.Smooth(ref _feedback, .55 + Math.Clamp(size, 0, .9) * .35);
+        double amount = Math.Clamp(size, 0, .9);
+        // Long enough to be heard on a plucked note; damping keeps the top from turning to hiss.
+        DspMath.Smooth(ref _feedback, .72 + amount * .26);   // 0.72 .. 0.954, always < 1
+        DspMath.Smooth(ref _damping, .35 - amount * .20);
         float wet = 0;
-        foreach (var comb in _combs) wet += comb.Process(input * .2f, _feedback);
+        foreach (var comb in _combs) wet += comb.Process(input * .25f, _feedback, _damping);
         foreach (var diffuser in _diffusers) wet = diffuser.Process(wet);
-        return wet;
+        return wet * 2f;
     }
 }
 
@@ -446,6 +460,8 @@ public sealed class GuitarGraph
     private float _processedLevel = 1, _cleanLevel, _muteGain = 1;
 
     public bool IsPanicked => Volatile.Read(ref _panic) != 0;
+    /// <summary>The effect the audio thread is currently running (after BeginBlock).</summary>
+    public GuitarEffect CurrentEffect => _processor.CurrentEffect;
     /// <summary>Increments when the insert effect changes so the host can drop the old effect's tail.</summary>
     public int EffectEpoch => Volatile.Read(ref _effectEpoch);
 
@@ -480,8 +496,9 @@ public sealed class GuitarGraph
             return;
         }
         input = float.IsFinite(input) ? Math.Clamp(input, -8, 8) : 0;
-        float gate = DspMath.Smooth(ref _muteGain, Volatile.Read(ref _muted) != 0 ? 0 : 1);
-        float processed = _processor.Process(input * gate, s);
+        // Mute must stop the send, not fade the input: a 5 ms fade inside a reverb/delay sounds like a click.
+        float gate = DspMath.Smooth(ref _muteGain, Volatile.Read(ref _muted) != 0 ? 0 : 1, .02f);
+        float processed = _processor.Process(input, s, gate);
         float clean = input * gate;
         DspMath.Smooth(ref _processedLevel, s.MonitorProcessed ? 1 : 0, .002f);
         DspMath.Smooth(ref _cleanLevel, s.MonitorClean ? 1 : 0, .002f);

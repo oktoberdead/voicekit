@@ -63,6 +63,28 @@ public sealed record GuitarSettings
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 }
 
+/// <summary>Microphone byte-format rules, kept free of NAudio so they can be unit-tested.</summary>
+public static class CaptureFormat
+{
+    private static readonly Guid Float = new("00000003-0000-0010-8000-00aa00389b71");
+    private static readonly Guid Pcm = new("00000001-0000-0010-8000-00aa00389b71");
+
+    /// <summary>Raw encoding is validated here; NAudio's extensible wrapper is unwrapped by the caller.</summary>
+    public static (bool Floating, int Bits) Decode(int bits, bool ieeeFloat, bool pcm)
+    {
+        if (ieeeFloat)
+        {
+            if (bits != 32) throw new NotSupportedException($"Неподдерживаемый формат микрофона: float {bits} бит.");
+            return (true, bits);
+        }
+        if (pcm && bits is 16 or 24 or 32) return (false, bits);
+        throw new NotSupportedException($"Неподдерживаемый формат микрофона: {bits} бит.");
+    }
+
+    public static bool IsFloatSubFormat(Guid id) => id == Float;
+    public static bool IsPcmSubFormat(Guid id) => id == Pcm;
+}
+
 /// <summary>Latency the chain adds by itself, excluding driver, VB-CABLE and application buffering.</summary>
 public static class GuitarLatency
 {

@@ -85,12 +85,10 @@ public sealed class AudioEngine : IDisposable
             var encoding = format.Encoding;
             if (format is WaveFormatExtensible extensible)
             {
-                if (extensible.SubFormat == new Guid("00000003-0000-0010-8000-00aa00389b71")) encoding = WaveFormatEncoding.IeeeFloat;
-                else if (extensible.SubFormat == new Guid("00000001-0000-0010-8000-00aa00389b71")) encoding = WaveFormatEncoding.Pcm;
+                if (CaptureFormat.IsFloatSubFormat(extensible.SubFormat)) encoding = WaveFormatEncoding.IeeeFloat;
+                else if (CaptureFormat.IsPcmSubFormat(extensible.SubFormat)) encoding = WaveFormatEncoding.Pcm;
             }
-            _floating = encoding == WaveFormatEncoding.IeeeFloat;
-            if ((_floating && _bits != 32) || (!_floating && (encoding != WaveFormatEncoding.Pcm || _bits is not (16 or 24 or 32))))
-                throw new NotSupportedException($"Неподдерживаемый формат микрофона: {format}");
+            (_floating, _bits) = CaptureFormat.Decode(_bits, encoding == WaveFormatEncoding.IeeeFloat, encoding == WaveFormatEncoding.Pcm);
             _captureBuffer = new(_captureRate);
             // Guitar mode trades queue margin for latency: diagnostics still show underruns/resyncs,
             // and raising the buffer setting restores the full target for a struggling machine.
@@ -157,6 +155,8 @@ public sealed class AudioEngine : IDisposable
         {
             long start = Stopwatch.GetTimestamp();
             owner.Graph.BeginBlock();
+            // Without this the guitar path kept its default Clean snapshot forever.
+            if (owner._guitar) owner.Guitar.BeginBlock();
             float inputPeak = 0, outputPeak = 0;
             int end = offset + count;
             bool guitar = owner._guitar;

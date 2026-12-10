@@ -138,6 +138,22 @@ def highpass(signal, cutoff_hz):
     return result
 
 
+def drive_curve(signal, amount=1.0):
+    """Mirrors GuitarDrive: push, asymmetric bias, tanh, low cut, makeup, safety knee."""
+    gain = 1 + amount * 48
+    low = 0.0
+    result = []
+    for x in signal:
+        pushed = x * gain
+        biased = pushed + .12 * pushed * pushed
+        shaped = math.tanh(biased)
+        low += .012 * (shaped - low)
+        value = (shaped - low) * (.3 + amount * .55)
+        magnitude = abs(value)
+        result.append(value if magnitude <= .5 else math.copysign(.5 + .49 * math.tanh((magnitude - .5) / .49), value))
+    return result
+
+
 def gate_curve(signal, threshold_db):
     threshold = 10 ** (threshold_db / 20)
     level = gain = 0.0
@@ -203,6 +219,14 @@ def main():
     loud = gate_curve([.4 * math.sin(i * .1) for i in range(24000)], -50)
     ok &= check(f"gate closes on -66 dBFS input (tail {abs(quiet[-1]):.6f})", abs(quiet[-1]) < .001)
     ok &= check(f"gate opens on -8 dBFS input (tail {abs(loud[-1]):.3f})", abs(loud[-1]) > .1)
+
+    # Drive must be clearly audible and must not clip: compare against the clean signal.
+    tone = [.3 * math.sin(2 * math.pi * 110 * i / RATE) for i in range(RATE)]
+    driven = drive_curve(tone, 1.0)
+    change = sum(abs(d - c) for d, c in zip(driven[RATE // 4:], tone[RATE // 4:]))
+    peak = max(abs(v) for v in driven)
+    ok &= check(f"drive changes the signal (error {change:.0f}) and stays below 0.99 (peak {peak:.2f})",
+                change > 1000 and peak < .99)
 
     for hz, limit in ((50, .25), (196, .40)):
         source = [.3 * math.sin(2 * math.pi * hz * i / RATE) for i in range(2 * RATE)]
