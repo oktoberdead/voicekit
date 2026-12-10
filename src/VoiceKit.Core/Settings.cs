@@ -106,6 +106,8 @@ public sealed record AppSettings
     public int BufferMs { get; init; } = 30;
     public int RemotePort { get; init; } = 8765;
     public AudioSettings Audio { get; init; } = new();
+    /// <summary>Guitar mode replaces the voice chain while running; switching modes requires an audio restart.</summary>
+    public GuitarSettings Guitar { get; init; } = new();
     public string? CarrierFile { get; init; }
     public List<SoundEntry> Library { get; init; } = [];
     public List<EffectPreset> Presets { get; init; } = [];

@@ -12,7 +12,8 @@
    <Button Content="Сохранить" Click="SaveClick"/>
    <Button Content="Лаборатория голоса β" Click="OpenCalibration" ToolTip="Запись чистого образца, анализ и A/B. Основной аудиодвижок будет остановлен."/>
   </WrapPanel><TextBlock x:Name="Status" Text="Аудиодвижок остановлен" Foreground="{StaticResource Accent}"/>
-  <TextBlock x:Name="MeterLabel" FontFamily="Consolas" Text="IN —   OUT —"/></StackPanel>
+  <TextBlock x:Name="MeterLabel" FontFamily="Consolas" Text="IN —   OUT —"/>
+  <TextBlock x:Name="ModeNotice" Foreground="#FFE0A6" Visibility="Collapsed" Text=""/></StackPanel>
   <TabControl Grid.Row="2" Background="#111820" BorderBrush="#344352">
    <TabItem Header="Маршруты"><ScrollViewer VerticalScrollBarVisibility="Auto" Foreground="#E3ECF4"><StackPanel Margin="20">
     <GroupBox Header="Аудиоустройства · изменения применяются после перезапуска аудио"><StackPanel>
@@ -55,6 +56,82 @@
  <CheckBox x:Name="CarrierLoop" Content="Зациклить файл"/><CheckBox x:Name="CarrierRestart" Content="Начинать файл сначала при включении вокодера"/>
 <DockPanel><TextBlock Text="Уровень несущей"/><TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{Binding ElementName=CarrierGain, Path=Value, StringFormat=F2}"/></DockPanel><Slider x:Name="CarrierGain" Minimum="0" Maximum="4"/><TextBlock Foreground="#9EAFBE" Text="Речь формирует огибающие, файл даёт тембр. Файл не подмешивается напрямую. Без речи вокодер молчит."/>
  </StackPanel></GroupBox><GroupBox Header="04 / Эхо"><StackPanel><CheckBox x:Name="EchoEnabled" Content="Эхо включено"/><DockPanel><TextBlock Text="Задержка, мс"/><TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{Binding ElementName=EchoMs, Path=Value, StringFormat=F0}"/></DockPanel><Slider x:Name="EchoMs" Minimum="20" Maximum="1500"/><DockPanel><TextBlock Text="Обратная связь"/><TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{Binding ElementName=EchoFeedback, Path=Value, StringFormat=F2}"/></DockPanel><Slider x:Name="EchoFeedback" Minimum="0" Maximum="0.85"/><DockPanel><TextBlock Text="Уровень эха"/><TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{Binding ElementName=EchoMix, Path=Value, StringFormat=F2}"/></DockPanel><Slider x:Name="EchoMix" Minimum="0" Maximum="1"/></StackPanel></GroupBox><GroupBox Header="05 / Реверберация"><StackPanel><CheckBox x:Name="ReverbEnabled" Content="Реверберация включена"/><DockPanel><TextBlock Text="Размер / затухание"/><TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{Binding ElementName=ReverbSize, Path=Value, StringFormat=F2}"/></DockPanel><Slider x:Name="ReverbSize" Minimum="0" Maximum="0.9"/><DockPanel><TextBlock Text="Уровень реверберации"/><TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{Binding ElementName=ReverbMix, Path=Value, StringFormat=F2}"/></DockPanel><Slider x:Name="ReverbMix" Minimum="0" Maximum="1"/><TextBlock Foreground="#9EAFBE" Text="Выключение эха/реверберации оставляет затухающий хвост. Mute микрофона глушит и его эффекты. PANIC глушит всё."/></StackPanel></GroupBox></StackPanel></ScrollViewer></TabItem>
+   <TabItem Header="Гитара"><ScrollViewer VerticalScrollBarVisibility="Auto" Foreground="#E3ECF4"><StackPanel Margin="20">
+    <TextBlock Text="ГИТАРНЫЙ РЕЖИМ" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+    <TextBlock Text="Акустика → микрофон телефона / звуковой карты → эффект → CABLE Input. Эффекты отдельные от голосовых: вокодер, робот, эхо и голосовой питч в этом режиме не работают. Микрофон и наушники — на вкладке «Маршруты»." Foreground="#CDD9E5"/>
+    <GroupBox Header="Включение · требует перезапуска аудио"><StackPanel>
+     <CheckBox x:Name="GuitarEnabled" Content="Гитарный режим (вместо голосовой цепочки)" Click="GuitarToggleChanged"/>
+     <TextBlock x:Name="GuitarLatencyLabel" FontFamily="Consolas" Text="Собственная задержка эффекта: 0 мс"/>
+     <TextBlock Foreground="#CDD9E5" Text="Переключение режима применяется после «Остановить аудио» → «Запустить аудио». Голосовые пресеты и настройки сохраняются, меняется только активная цепочка."/>
+     <TextBlock Foreground="#FFE0A6" Text="Полная задержка = драйвер телефона + очередь захвата + этот эффект + очередь CABLE + приложение. Для игры на слух минимизируй буфер, закрой лишние приложения и проверь «Underrun / resync» на вкладке «Диагностика»."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Эффект"><StackPanel>
+     <ComboBox x:Name="GuitarEffectBox" SelectionChanged="GuitarEffectChanged"/>
+     <DockPanel><TextBlock Text="Смешение / уровень эффекта"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarMix, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarMix" Minimum="0" Maximum="1"/>
+     <TextBlock x:Name="GuitarEffectNote" Foreground="#CDD9E5" Text="Clean — пассивный проход без эффектов (0 мс)."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Питч · одна STFT-ступень"><StackPanel>
+     <DockPanel><TextBlock Text="Полутоны"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarPitch, Path=Value, StringFormat=F1}"/></DockPanel>
+     <Slider x:Name="GuitarPitch" Minimum="-12" Maximum="12"/>
+     <TextBlock Text="Окно анализа"/>
+     <ComboBox x:Name="GuitarWindowBox" SelectionChanged="GuitarEffectChanged">
+      <ComboBoxItem Content="512 · минимальная задержка"/>
+      <ComboBoxItem Content="1024 · компромисс"/>
+      <ComboBoxItem Content="2048 · чище низкие ноты"/>
+     </ComboBox>
+     <TextBlock Foreground="#CDD9E5" Text="Окно 512 → ~10,7 мс, 1024 → ~21,3 мс, 2048 → ~42,7 мс. Меньше окно — быстрее отклик, но больше «фазности» на аккордах и низких струнах. При смене окна звук кратко перезапускается. Это не автотюн."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Вибрато · без добавленной задержки сверх фиксированных 8 мс"><StackPanel>
+     <DockPanel><TextBlock Text="Глубина, центы (100 = полутон)"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarVibratoDepth, Path=Value, StringFormat=F0}"/></DockPanel>
+     <Slider x:Name="GuitarVibratoDepth" Minimum="0" Maximum="200"/>
+     <DockPanel><TextBlock Text="Частота, Гц"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarVibratoRate, Path=Value, StringFormat=F1}"/></DockPanel>
+     <Slider x:Name="GuitarVibratoRate" Minimum="0.5" Maximum="10"/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Хорус"><StackPanel>
+     <DockPanel><TextBlock Text="Глубина, мс"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarChorusDepth, Path=Value, StringFormat=F1}"/></DockPanel>
+     <Slider x:Name="GuitarChorusDepth" Minimum="0.5" Maximum="10"/>
+     <DockPanel><TextBlock Text="Частота, Гц"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarChorusRate, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarChorusRate" Minimum="0.1" Maximum="4"/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Тремоло"><StackPanel>
+     <DockPanel><TextBlock Text="Глубина"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarTremoloDepth, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarTremoloDepth" Minimum="0" Maximum="1"/>
+     <DockPanel><TextBlock Text="Частота, Гц"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarTremoloRate, Path=Value, StringFormat=F1}"/></DockPanel>
+     <Slider x:Name="GuitarTremoloRate" Minimum="0.5" Maximum="12"/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Перегруз"><StackPanel>
+     <DockPanel><TextBlock Text="Драйв"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarDrive, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarDrive" Minimum="0" Maximum="1"/>
+     <TextBlock Foreground="#CDD9E5" Text="Мягкое ограничение с запасом по уровню. Это не эмуляция лампового усилителя и не кабинет."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Дилей"><StackPanel>
+     <DockPanel><TextBlock Text="Задержка, мс"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarDelayMs, Path=Value, StringFormat=F0}"/></DockPanel>
+     <Slider x:Name="GuitarDelayMs" Minimum="20" Maximum="1200"/>
+     <DockPanel><TextBlock Text="Обратная связь"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarDelayFb, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarDelayFb" Minimum="0" Maximum="0.85"/>
+     <TextBlock Foreground="#CDD9E5" Text="«Смешение» выше — уровень повторов. Сухой сигнал сохраняется."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Реверберация"><StackPanel>
+     <DockPanel><TextBlock Text="Размер"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarReverbSize, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarReverbSize" Minimum="0" Maximum="0.9"/>
+     <TextBlock Foreground="#CDD9E5" Text="«Смешение» — уровень реверба. Сухой сигнал сохраняется, твоя гитара не заменяется синтетикой."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Шумовой гейт и усиление"><StackPanel>
+     <DockPanel><TextBlock Text="Порог гейта, dBFS (−80 = выключен)"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarGate, Path=Value, StringFormat=F0}"/></DockPanel>
+     <Slider x:Name="GuitarGate" Minimum="-80" Maximum="-30"/>
+     <DockPanel><TextBlock Text="Усиление входа"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarInput, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarInput" Minimum="0" Maximum="8"/>
+     <DockPanel><TextBlock Text="Усиление выхода"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarOutput, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarOutput" Minimum="0" Maximum="2"/>
+     <TextBlock Foreground="#CDD9E5" Text="Гейт открывается быстро, закрывается плавно, чтобы не обрезать затухающую струну. При слабом уровне микрофона сначала добавь усиление входа, а не опускай порог."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Прослушивание в наушниках"><StackPanel>
+     <CheckBox x:Name="GuitarMonitorProcessed" Content="Слушать обработанную гитару" Click="GuitarToggleChanged"/>
+     <CheckBox x:Name="GuitarMonitorClean" Content="Слушать чистый микрофон (без задержки эффекта)" Click="GuitarToggleChanged"/>
+     <TextBlock Foreground="#FFE0A6" Text="Чистый и обработанный сигнал одновременно дают эхо/гребёнку из-за задержки эффекта. Для сравнения включай по одному. Уровень — «Уровень в наушниках» на вкладке «Маршруты»."/>
+    </StackPanel></GroupBox>
+   </StackPanel></ScrollViewer></TabItem>
    <TabItem Header="Саундпад"><ScrollViewer VerticalScrollBarVisibility="Auto" Foreground="#E3ECF4"><Grid Margin="20"><Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
     <StackPanel Margin="0,0,20,0"><TextBlock Text="Локальная библиотека" FontSize="20"/><Button x:Name="ImportButton" Content="Импортировать звук…" Click="ImportSound"/>
      <ListBox Foreground="#15202B" x:Name="SoundList" Height="320" SelectionChanged="SoundSelected"/>

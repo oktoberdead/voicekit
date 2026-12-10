@@ -26,7 +26,7 @@ public partial class MainWindow : Window
     private TrayIcon? _tray;
     private readonly DispatcherTimer _diagnostics = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
-    private bool _ready, _applying, _exit, _assetsBusy, _initialized;
+    private bool _ready, _applying, _exit, _assetsBusy, _initialized, _guitarUi;
     private Guid? _mouseHeld;
     private List<HotkeyRow> _hotkeyRows = [];
 
@@ -105,6 +105,16 @@ public partial class MainWindow : Window
     private void SetAssetButtons()
     {
         ImportButton.IsEnabled = CarrierSelectButton.IsEnabled = !_assetsBusy;
+        UpdateModeGate();
+    }
+    /// <summary>The engine reads the mode only on start; changing it mid-run would be silently ignored.</summary>
+    private void UpdateModeGate()
+    {
+        bool changed = _engine is not null && _engine.IsGuitar != _settings.Guitar.Enabled;
+        ModeNotice.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
+        ModeNotice.Text = _settings.Guitar.Enabled
+            ? "⚑ Включён гитарный режим, но запущена голосовая цепочка. Останови и запусти аудио."
+            : "⚑ Запущен гитарный режим, но он выключен в настройках. Останови и запусти аудио.";
     }
     private void CheckBudget(AudioClip clip, bool replacingCarrier)
     {
@@ -167,12 +177,115 @@ public partial class MainWindow : Window
             MicMuted.IsChecked = a.MicMuted; MonitorVoice.IsChecked = a.MonitorVoice;
             MonitorSounds.IsChecked = a.MonitorSounds; MonitorDry.IsChecked = a.MonitorDry; MonitorGain.Value = a.MonitorGain;
             CarrierLabel.Text = _settings.CarrierFile ?? "Файл не выбран";
+            PopulateGuitar();
         }
         finally { _applying = false; }
+    }
+    private static readonly string[] EffectNames =
+    [
+        "Clean · без эффекта", "Pitch · транспонирование", "Vibrato · вибрато", "Chorus · хорус",
+        "Tremolo · тремоло", "Drive · перегруз", "Delay · дилей", "Reverb · реверберация"
+    ];
+    private void PopulateGuitar()
+    {
+        var g = _settings.Guitar.Validated();
+        _guitarUi = true;
+        try
+        {
+            if (GuitarEffectBox.Items.Count != EffectNames.Length)
+                GuitarEffectBox.ItemsSource = EffectNames;
+            GuitarEffectBox.SelectedIndex = (int)g.Effect;
+            GuitarWindowBox.SelectedIndex = GuitarLatency.NormalizeWindow(g.WindowSize) switch { 512 => 0, 2048 => 2, _ => 1 };
+            GuitarMix.Value = g.Mix;
+            GuitarPitch.Value = g.PitchSemitones;
+            GuitarVibratoDepth.Value = g.VibratoDepthCents;
+            GuitarVibratoRate.Value = g.VibratoRateHz;
+            GuitarChorusDepth.Value = g.ChorusDepthMs;
+            GuitarChorusRate.Value = g.ChorusRateHz;
+            GuitarTremoloDepth.Value = g.TremoloDepth;
+            GuitarTremoloRate.Value = g.TremoloRateHz;
+            GuitarDrive.Value = g.Drive;
+            GuitarDelayMs.Value = g.DelayMs;
+            GuitarDelayFb.Value = g.DelayFeedback;
+            GuitarReverbSize.Value = g.ReverbSize;
+            GuitarGate.Value = g.GateThresholdDb;
+            GuitarInput.Value = g.InputGain;
+            GuitarOutput.Value = g.OutputGain;
+            GuitarEnabled.IsChecked = g.Enabled;
+            GuitarMonitorProcessed.IsChecked = g.MonitorProcessed;
+            GuitarMonitorClean.IsChecked = g.MonitorClean;
+            UpdateGuitarNote();
+        }
+        finally { _guitarUi = false; }
+    }
+    private void UpdateGuitarNote()
+    {
+        var effect = (GuitarEffect)Math.Max(0, GuitarEffectBox.SelectedIndex);
+        var window = GuitarWindowBox.SelectedIndex switch { 0 => 512, 2 => 2048, _ => 1024 };
+        var latency = GuitarLatency.NormalizeWindow(window);
+        double ms = effect switch
+        {
+            GuitarEffect.Pitch => latency * 1000.0 / SoundMixer.SampleRate,
+            GuitarEffect.Vibrato => GuitarLatency.VibratoDelaySamples * 1000.0 / SoundMixer.SampleRate,
+            _ => 0
+        };
+        GuitarLatencyLabel.Text = $"Собственная задержка эффекта: {ms:F1} мс · окно {window}";
+        GuitarEffectNote.Text = effect switch
+        {
+            GuitarEffect.Clean => "Clean — пассивный проход без эффектов (0 мс). Гейт и усиление остаются.",
+            GuitarEffect.Pitch => $"Одна STFT-ступень, фиксированная задержка {ms:F1} мс. Не автотюн.",
+            GuitarEffect.Vibrato => $"Фиксированная задержка линии задержки {ms:F1} мс, дальше без добавлений.",
+            GuitarEffect.Drive => "Мягкое ограничение с запасом по уровню; не эмуляция усилителя.",
+            GuitarEffect.Delay or GuitarEffect.Reverb => "Эффект добавлен поверх сухого сигнала; задержки собственной нет.",
+            _ => "Модуляция без добавления задержки к сухому сигналу."
+        };
+    }
+    private void GuitarEffectChanged(object sender, SelectionChangedEventArgs e) { if (!_guitarUi) GuitarChanged(); }
+    private void GuitarToggleChanged(object sender, RoutedEventArgs e) { if (!_guitarUi) GuitarChanged(); }
+    private void GuitarChanged()
+    {
+        if (!_ready || _applying || _guitarUi) return;
+        var g = new GuitarSettings
+        {
+            Enabled = GuitarEnabled.IsChecked == true,
+            Effect = (GuitarEffect)Math.Max(0, GuitarEffectBox.SelectedIndex),
+            WindowSize = GuitarWindowBox.SelectedIndex switch { 0 => 512, 2 => 2048, _ => 1024 },
+            Mix = GuitarMix.Value,
+            PitchSemitones = GuitarPitch.Value,
+            VibratoDepthCents = GuitarVibratoDepth.Value, VibratoRateHz = GuitarVibratoRate.Value,
+            ChorusDepthMs = GuitarChorusDepth.Value, ChorusRateHz = GuitarChorusRate.Value,
+            TremoloDepth = GuitarTremoloDepth.Value, TremoloRateHz = GuitarTremoloRate.Value,
+            Drive = GuitarDrive.Value,
+            DelayMs = GuitarDelayMs.Value, DelayFeedback = GuitarDelayFb.Value,
+            ReverbSize = GuitarReverbSize.Value,
+            GateThresholdDb = GuitarGate.Value, InputGain = GuitarInput.Value, OutputGain = GuitarOutput.Value,
+            MonitorProcessed = GuitarMonitorProcessed.IsChecked == true,
+            MonitorClean = GuitarMonitorClean.IsChecked == true
+        }.Validated();
+        bool wasGuitar = _settings.Guitar.Enabled, modeChanged = wasGuitar != g.Enabled;
+        _settings = _settings with { Guitar = g };
+        if (_engine is not null)
+        {
+            if (modeChanged)
+            {
+                Status.Text = g.Enabled
+                    ? "Гитарный режим включён. Останови и запусти аудио, чтобы применить."
+                    : "Голосовой режим включён. Останови и запусти аудио, чтобы применить.";
+            }
+            else if (_engine.IsGuitar) _engine.Guitar.Publish(g);
+        }
+        UpdateModeGate();
+        UpdateGuitarNote();
+        QueueSave();
     }
     private void AudioSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (!_ready || _applying) return;
+        if (e.OriginalSource is Slider slider && slider.Name.StartsWith("Guitar", StringComparison.Ordinal))
+        {
+            GuitarChanged();
+            return;
+        }
         _applying = true;
         try
         {
@@ -210,6 +323,8 @@ public partial class MainWindow : Window
         }.Validated();
         _settings = _settings with { Audio = audio };
         _engine?.Graph.Publish(audio);
+        _engine?.Guitar.SetMuted(audio.MicMuted);
+        _engine?.SetMonitorGain(audio.MonitorGain);
         MonitorWarning.Foreground = audio.MonitorDry && audio.MonitorVoice ? System.Windows.Media.Brushes.Orange : System.Windows.Media.Brushes.LightSlateGray;
         QueueSave();
     }
@@ -247,7 +362,8 @@ public partial class MainWindow : Window
             candidate.Start(_settings);
             _engine = candidate;
             StartButton.Content = "Остановить аудио";
-            Status.Text = "Аудио работает → " + output?.Name;
+            Status.Text = (candidate.IsGuitar ? "Гитарный режим → " : "Аудио работает → ") + output?.Name;
+            UpdateModeGate();
             QueueSave();
         }
         catch (Exception ex) { candidate?.Dispose(); ShowError("Не удалось запустить аудио", ex); }
@@ -257,6 +373,7 @@ public partial class MainWindow : Window
         var old = _engine;
         _engine = null;
         old?.Dispose();
+        UpdateModeGate();
         _mouseHeld = null;
         StartButton.Content = "Запустить аудио";
         Status.Text = reason;
@@ -267,6 +384,7 @@ public partial class MainWindow : Window
     {
         _calibrationWindow?.EmergencyStop("PANIC: запись и прослушивание лаборатории остановлены.");
         _engine?.Graph.SetPanic(true);
+        _engine?.Guitar.SetPanic(true);
         Status.Text = "PANIC: весь выход заглушен. Для сброса останови и заново запусти аудио.";
     }
     private void StopSoundsClick(object sender, RoutedEventArgs e) => _engine?.Graph.Sounds.StopAll();
@@ -289,10 +407,14 @@ public partial class MainWindow : Window
         if (_engine is null) return;
         var d = _engine.Diagnostics;
         static string Db(float value) => value < .00001f ? "−∞" : (20 * Math.Log10(value)).ToString("F1");
-        MeterLabel.Text = $"IN {Db(d.InputPeak),6} dBFS    OUT {Db(d.OutputPeak),6} dBFS" + (_engine.Graph.IsPanicked ? "    [PANIC]" : "");
+        MeterLabel.Text = $"IN {Db(d.InputPeak),6} dBFS    OUT {Db(d.OutputPeak),6} dBFS" + (_engine.Graph.IsPanicked || _engine.Guitar.IsPanicked ? "    [PANIC]" : "");
+        string chain = _engine.IsGuitar
+            ? $"Гитарная цепочка:      {_engine.Guitar.LatencySamples * 1000.0 / SoundMixer.SampleRate:F1} мс собственной задержки\n"
+            : "";
         DiagnosticsLabel.Text = $"Очередь микрофона:    {d.CaptureQueuedMs:F1} мс\nОчередь мониторинга:  {d.MonitorQueuedMs:F1} мс\n" +
             $"Потеряны сэмплы:      mic {d.CaptureDrops}, monitor {d.MonitorDrops}\nUnderrun / resync:    {d.Underruns} / {d.Resyncs}\n" +
             $"Коррекция часов:      mic {d.CapturePpm:F0}, monitor {d.MonitorPpm:F0} ppm\nDSP / бюджет блока:   {d.ProcessingMs:F2} / {d.BlockMs:F2} мс\n" +
+            chain +
             $"Отклонено команд/голосов: {d.RejectedSounds}\nКэш библиотеки:       {_clips.Values.Sum(x => (long)x.Samples.Length * 4) / 1048576.0:F1} МиБ";
     }
     private static OpenFileDialog AudioDialog() => new()

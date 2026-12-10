@@ -23,12 +23,20 @@ public sealed class AudioEngine : IDisposable
     private SpscAudioBuffer? _captureBuffer, _monitorBuffer;
     private AdaptiveReader? _captureReader, _monitorReader;
     private int _captureRate;
-    private bool _floating;
+    private bool _floating, _guitar;
+    private int _tailFrames, _tailEpoch;
+    private float _guitarMonitor = .6f;
+    // About 0.35 s at 48 kHz: mutes leftovers of the previous effect while the player is silent.
+    private const int TailSamples = SoundMixer.SampleRate * 35 / 100;
     private int _bits, _channels, _stride;
     private int _disposing, _faulted;
     private double _processingMs, _blockMs;
     private float _inputPeak, _outputPeak;
     public VoiceGraph Graph { get; } = new();
+    public GuitarGraph Guitar { get; } = new();
+    public bool IsGuitar => _guitar;
+    /// <summary>Headphone level lives in the host for both paths; publishes without a click.</summary>
+    public void SetMonitorGain(double gain) => Volatile.Write(ref _guitarMonitor, (float)Math.Clamp(gain, 0, 2));
     public event Action<string>? Faulted;
 
     public static IReadOnlyList<AudioDevice> Devices(DataFlow flow)
@@ -51,13 +59,23 @@ public sealed class AudioEngine : IDisposable
         try
         {
             int bufferMs = Math.Clamp(settings.BufferMs, 10, 100);
+            var guitar = settings.Guitar;
+            _guitar = guitar.Enabled;
             Graph.Publish(settings.Audio);
+            _guitarMonitor = (float)Math.Clamp(settings.Audio.MonitorGain, 0, 2);
+            if (_guitar)
+            {
+                Guitar.Publish(guitar);
+                Guitar.SetMuted(settings.Audio.MicMuted);
+            }
             _captureDevice = _enumerator.GetDevice(settings.CaptureId);
             _outputDevice = _enumerator.GetDevice(settings.OutputId);
             if (_captureDevice.DataFlow != DataFlow.Capture || _outputDevice.DataFlow != DataFlow.Render)
                 throw new InvalidOperationException("Неправильное направление аудиоустройства.");
             if (_captureDevice.FriendlyName.Contains("CABLE", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Вход VB-CABLE запрещён как микрофон: возможна обратная связь. Выбери физический микрофон.");
+            if (_guitar && string.IsNullOrWhiteSpace(settings.MonitorId))
+                throw new InvalidOperationException("Гитарному режиму нужны наушники: без прямого прослушивания играть с эффектами невозможно.");
             _capture = new WasapiCapture(_captureDevice, true, bufferMs);
             var format = _capture.WaveFormat;
             _captureRate = format.SampleRate;
@@ -74,12 +92,18 @@ public sealed class AudioEngine : IDisposable
             if ((_floating && _bits != 32) || (!_floating && (encoding != WaveFormatEncoding.Pcm || _bits is not (16 or 24 or 32))))
                 throw new NotSupportedException($"Неподдерживаемый формат микрофона: {format}");
             _captureBuffer = new(_captureRate);
-            _captureReader = new(_captureBuffer, _captureRate, SoundMixer.SampleRate, _captureRate * bufferMs / 1000);
+            // Guitar mode trades queue margin for latency: diagnostics still show underruns/resyncs,
+            // and raising the buffer setting restores the full target for a struggling machine.
+            int targetCapture = _guitar ? Math.Max(_captureRate / 100, _captureRate * bufferMs / 2000) : _captureRate * bufferMs / 1000;
+            _captureReader = new(_captureBuffer, _captureRate, SoundMixer.SampleRate, targetCapture);
             if (!string.IsNullOrEmpty(settings.MonitorId))
             {
                 _monitorDevice = _enumerator.GetDevice(settings.MonitorId);
+                if (_guitar && _monitorDevice.FriendlyName.Contains("CABLE", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Прослушивание гитары не может идти в VB-CABLE: выбери наушники.");
                 _monitorBuffer = new(SoundMixer.SampleRate);
-                _monitorReader = new(_monitorBuffer, SoundMixer.SampleRate, SoundMixer.SampleRate, SoundMixer.SampleRate * bufferMs / 1000);
+                int targetMonitor = _guitar ? Math.Max(SoundMixer.SampleRate / 100, SoundMixer.SampleRate * bufferMs / 2000) : SoundMixer.SampleRate * bufferMs / 1000;
+                _monitorReader = new(_monitorBuffer, SoundMixer.SampleRate, SoundMixer.SampleRate, targetMonitor);
                 _monitor = new WasapiOut(_monitorDevice, AudioClientShareMode.Shared, true, bufferMs);
                 _monitor.Init(new MonitorProvider(this).ToWaveProvider());
                 _monitor.PlaybackStopped += OnPlaybackStopped;
@@ -121,6 +145,13 @@ public sealed class AudioEngine : IDisposable
     }
     private sealed class MasterProvider(AudioEngine owner) : ISampleProvider
     {
+        // Same bounded soft knee as the voice path; DspMath is internal to VoiceKit.Core.
+        private static float Protect(float value)
+        {
+            if (!float.IsFinite(value)) return 0;
+            float magnitude = Math.Abs(value);
+            return magnitude <= .5f ? value : MathF.CopySign(.5f + .49f * MathF.Tanh((magnitude - .5f) / .49f), value);
+        }
         public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(SoundMixer.SampleRate, 2);
         public int Read(float[] buffer, int offset, int count)
         {
@@ -128,14 +159,42 @@ public sealed class AudioEngine : IDisposable
             owner.Graph.BeginBlock();
             float inputPeak = 0, outputPeak = 0;
             int end = offset + count;
-            for (int i = offset; i + 1 < end; i += 2)
+            bool guitar = owner._guitar;
+            if (guitar)
             {
-                float input = owner._captureReader!.Read();
-                owner.Graph.Process(input, out float output, out float monitor);
-                inputPeak = Math.Max(inputPeak, Math.Abs(input));
-                outputPeak = Math.Max(outputPeak, Math.Abs(output));
-                buffer[i] = buffer[i + 1] = output;
-                owner._monitorBuffer?.Write(monitor);
+                // A new effect starts from silence only while the guitar itself is quiet; see TailSamples.
+                int epoch = owner.Guitar.EffectEpoch;
+                if (epoch != owner._tailEpoch) { owner._tailEpoch = epoch; owner._tailFrames = 0; }
+                bool purge = owner._tailFrames < TailSamples;
+                int frames = 0;
+                for (int i = offset; i + 1 < end; i += 2, frames++)
+                {
+                    float input = owner._captureReader!.Read();
+                    inputPeak = Math.Max(inputPeak, Math.Abs(input));
+                    // A note arriving mid-block cancels the fade immediately: never swallow the attack.
+                    if (purge && Math.Abs(input) > .02f) purge = false;
+                    if (owner.Graph.IsPanicked || owner.Guitar.IsPanicked) { buffer[i] = buffer[i + 1] = 0; owner._monitorBuffer?.Write(0); continue; }
+                    owner.Guitar.Process(input, out float output, out float monitor);
+                    monitor = Protect(monitor * owner._guitarMonitor);
+                    if (purge) { output = 0; monitor = 0; }
+                    outputPeak = Math.Max(outputPeak, Math.Abs(output));
+                    buffer[i] = buffer[i + 1] = output;
+                    owner._monitorBuffer?.Write(monitor);
+                }
+                // The fade starts on silence and is cancelled by the first note, so playing is never muted.
+                owner._tailFrames = inputPeak > .02f ? 0 : Math.Min(TailSamples, owner._tailFrames + frames);
+            }
+            else
+            {
+                for (int i = offset; i + 1 < end; i += 2)
+                {
+                    float input = owner._captureReader!.Read();
+                    owner.Graph.Process(input, out float output, out float monitor);
+                    inputPeak = Math.Max(inputPeak, Math.Abs(input));
+                    outputPeak = Math.Max(outputPeak, Math.Abs(output));
+                    buffer[i] = buffer[i + 1] = output;
+                    owner._monitorBuffer?.Write(monitor);
+                }
             }
             if ((count & 1) != 0) buffer[end - 1] = 0;
             Volatile.Write(ref owner._inputPeak, inputPeak);
@@ -154,7 +213,7 @@ public sealed class AudioEngine : IDisposable
             for (int i = offset; i + 1 < end; i += 2)
             {
                 float value = owner._monitorReader!.Read();
-                buffer[i] = buffer[i + 1] = owner.Graph.IsPanicked ? 0 : value;
+                buffer[i] = buffer[i + 1] = owner.Graph.IsPanicked || owner.Guitar.IsPanicked ? 0 : value;
             }
             if ((count & 1) != 0) buffer[end - 1] = 0;
             return count;
@@ -167,6 +226,7 @@ public sealed class AudioEngine : IDisposable
         if (Volatile.Read(ref _disposing) == 0 && Interlocked.Exchange(ref _faulted, 1) == 0)
         {
             Graph.SetPanic(true);
+            Guitar.SetPanic(true);
             Faulted?.Invoke(message); // subscriber must marshal to UI; never dispose here
         }
     }
@@ -184,6 +244,7 @@ public sealed class AudioEngine : IDisposable
     {
         if (Interlocked.Exchange(ref _disposing, 1) != 0) return;
         Graph.SetPanic(true);
+        Guitar.SetPanic(true);
         // Each resource is attempted independently, including after device removal.
         static void Release(Action dispose) { try { dispose(); } catch (Exception ex) { Debug.WriteLine(ex); } }
         if (_output is not null) { Release(_output.Stop); Release(_output.Dispose); }

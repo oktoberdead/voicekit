@@ -1,0 +1,467 @@
+using System.Numerics;
+
+namespace VoiceKit.Core;
+
+/// <summary>
+/// Zero-latency and single-STFT guitar effects. Every buffer is allocated once in a constructor;
+/// <see cref="GuitarProcessor.Process"/> performs no allocation and never blocks.
+/// </summary>
+public sealed class GuitarProcessor
+{
+    private const int FadeSamples = 240; // 5 ms, masks effect switches
+    private readonly GuitarPitchShifter _pitch = new();
+    private readonly GuitarModulation _modulation = new();
+    private readonly GuitarTremolo _tremolo = new();
+    private readonly GuitarDrive _drive = new();
+    private readonly GuitarDelay _delay = new();
+    private readonly GuitarReverb _reverb = new();
+    private readonly GuitarGate _gate = new();
+    private readonly float[] _align = new float[GuitarPitchShifter.MaxSize + 1];
+    private int _alignPosition;
+    private GuitarEffect _effect;
+    private int _fade = FadeSamples;
+    private float _mix = 1, _inputGain = 1, _outputGain = 1, _previousDry;
+
+    public GuitarEffect CurrentEffect => _effect;
+
+    public float Process(float input, in GuitarSettings settings)
+    {
+        input = float.IsFinite(input) ? Math.Clamp(input, -8, 8) : 0;
+        DspMath.Smooth(ref _inputGain, settings.InputGain);
+        DspMath.Smooth(ref _outputGain, settings.OutputGain);
+        float dry = _gate.Process(input * _inputGain, settings.GateThresholdDb);
+        var wanted = settings.Enabled ? settings.Effect : GuitarEffect.Clean;
+        if (wanted != _effect)
+        {
+            _effect = wanted;
+            _fade = 0;
+        }
+        if (_fade < FadeSamples) _fade++;
+        DspMath.Smooth(ref _mix, settings.Mix);
+        int latency = Latency(_effect, settings.WindowSize);
+
+        float wet;
+        switch (_effect)
+        {
+            case GuitarEffect.Pitch:
+                wet = _pitch.Process(dry, settings.PitchSemitones, settings.WindowSize);
+                break;
+            case GuitarEffect.Vibrato:
+                wet = _modulation.Vibrato(dry, settings.VibratoDepthCents, settings.VibratoRateHz);
+                break;
+            case GuitarEffect.Chorus:
+                wet = _modulation.Chorus(dry, settings.ChorusDepthMs, settings.ChorusRateHz);
+                break;
+            case GuitarEffect.Tremolo:
+                wet = _tremolo.Process(dry, settings.TremoloRateHz, settings.TremoloDepth);
+                break;
+            case GuitarEffect.Drive:
+                wet = _drive.Process(dry, settings.Drive);
+                break;
+            // Delay and reverb keep the dry signal and add a wet send.
+            case GuitarEffect.Delay:
+                wet = dry + _delay.Process(dry, settings.DelayMs, settings.DelayFeedback) * _mix;
+                break;
+            case GuitarEffect.Reverb:
+                wet = dry + _reverb.Process(dry, settings.ReverbSize) * _mix;
+                break;
+            default:
+                wet = dry;
+                break;
+        }
+        if (_effect is not (GuitarEffect.Delay or GuitarEffect.Reverb))
+        {
+            // Keep the dry branch time-aligned with a latency-adding effect, otherwise a partial Mix combs.
+            // A switched-off pitch shifter still runs its delay line (it outputs the input), so the
+            // reported latency stays honest even while the effect is set to 0 semitones.
+            float aligned = LatencyDry(dry, latency);
+            wet = aligned + (wet - aligned) * (_effect == GuitarEffect.Clean ? 0 : _mix);
+        }
+        if (_fade < FadeSamples) wet = _previousDry + (wet - _previousDry) * (_fade / (float)FadeSamples);
+        _previousDry = dry;
+        return DspMath.Protect(wet * _outputGain);
+    }
+
+    /// <summary>Fixed latency of an effect branch, in samples, excluding driver and host buffering.</summary>
+    public static int Latency(GuitarEffect effect, int windowSize) => effect switch
+    {
+        GuitarEffect.Pitch => GuitarLatency.NormalizeWindow(windowSize),
+        GuitarEffect.Vibrato => GuitarModulation.VibratoBaseDelay,
+        _ => 0
+    };
+
+    private float LatencyDry(float dry, int delay)
+    {
+        _align[_alignPosition] = dry;
+        int read = _alignPosition - delay;
+        if (read < 0) read += _align.Length;
+        _alignPosition = (_alignPosition + 1) % _align.Length;
+        return _align[read];
+    }
+}
+
+/// <summary>Streaming STFT pitch shifter with a switchable window; fixed delay, no per-frame allocation.</summary>
+internal sealed class GuitarPitchShifter
+{
+    public const int MaxSize = 2048;
+    private const int MaxHalf = MaxSize / 2;
+    private readonly Complex[] _spectrum = new Complex[MaxSize];
+    private readonly Complex[] _twiddles = new Complex[MaxHalf];
+    private readonly int[] _reverse = new int[MaxSize];
+    private readonly double[] _window = new double[MaxSize], _previousPhase = new double[MaxHalf + 1],
+        _synthesisPhase = new double[MaxHalf + 1], _magnitudes = new double[MaxHalf + 1], _frequencySums = new double[MaxHalf + 1];
+    private readonly float[] _input = new float[MaxSize], _output = new float[MaxSize * 2];
+    private int _inputPosition, _outputPosition, _untilFrame = 1, _size = 1024, _hop = 256;
+    private float _semitones, _frameGain = 1;
+
+    public GuitarPitchShifter()
+    {
+        for (int i = 0; i < MaxSize; i++)
+        {
+            _window[i] = .5 - .5 * Math.Cos(2 * Math.PI * i / MaxSize);
+            int value = i, reversed = 0;
+            for (int bit = 0; bit < 11; bit++) { reversed = (reversed << 1) | (value & 1); value >>= 1; }
+            _reverse[i] = reversed;
+        }
+        for (int i = 0; i < MaxHalf; i++)
+            _twiddles[i] = Complex.FromPolarCoordinates(1, -2 * Math.PI * i / MaxSize);
+    }
+
+    public int LatencySamples => _size;
+
+    public float Process(float input, double semitones, int windowSize)
+    {
+        int size = GuitarLatency.NormalizeWindow(windowSize), hop = size / 4;
+        if (size != _size)
+        {
+            _size = size;
+            _hop = hop;
+            Array.Clear(_output);
+            Array.Clear(_input);
+            _inputPosition = _outputPosition = 0;
+            _untilFrame = hop;
+        }
+        _input[_inputPosition] = input;
+        _inputPosition = (_inputPosition + 1) % MaxSize;
+        DspMath.Smooth(ref _semitones, semitones, .0005f);
+        if (--_untilFrame <= 0)
+        {
+            TransformFrame(Math.Pow(2, _semitones / 12), size, hop);
+            _untilFrame = hop;
+        }
+        float shifted = _output[_outputPosition];
+        _output[_outputPosition] = 0;
+        _outputPosition = (_outputPosition + 1) % _output.Length;
+        // Bijective for every positive ratio, so no dry/wet crossfade is needed (and none would be aligned).
+        return shifted;
+    }
+
+    private void TransformFrame(double ratio, int size, int hop)
+    {
+        int half = size / 2;
+        int windowStride = MaxSize / size;
+        // Analyse the most recent `size` samples, so the reported latency is one window at every size.
+        for (int i = 0; i < size; i++)
+        {
+            int index = (_inputPosition - size + i + MaxSize) % MaxSize;
+            _spectrum[i] = new Complex(_input[index] * _window[i * windowStride], 0);
+        }
+        for (int i = size; i < MaxSize; i++) _spectrum[i] = default;
+        Fft(false, size);
+        Array.Clear(_magnitudes);
+        Array.Clear(_frequencySums);
+        const double twoPi = 2 * Math.PI;
+        double phaseStep = twoPi * hop / size;
+        double inputEnergy = 0;
+        for (int k = 0; k <= half; k++)
+        {
+            var bin = _spectrum[k];
+            double magnitude = bin.Magnitude, phase = Math.Atan2(bin.Imaginary, bin.Real);
+            inputEnergy += magnitude * magnitude;
+            double residual = Math.IEEERemainder(phase - _previousPhase[k] - k * phaseStep, twoPi);
+            _previousPhase[k] = phase;
+            double frequency = (k + residual / phaseStep) * ratio;
+            int destination = (int)Math.Round(k * ratio);
+            if (destination < 1 || destination >= half) continue;
+            _magnitudes[destination] += magnitude;
+            _frequencySums[destination] += magnitude * frequency;
+        }
+        // Remapping concentrates bins when several source bins land on one destination (low notes,
+        // short windows). Matching frame energy keeps the level steady and avoids a louder+clipped output.
+        double outputEnergy = 0;
+        for (int k = 1; k < half; k++) outputEnergy += _magnitudes[k] * _magnitudes[k];
+        double gain = outputEnergy > 1e-20 && inputEnergy > 1e-20 ? Math.Sqrt(inputEnergy / outputEnergy) : 1;
+        // Never boost more than ~4 dB: energy matching exists to prevent overload, not to normalise.
+        gain = Math.Clamp(gain, .25, 1.6);
+        _frameGain += ((float)gain - _frameGain) * .25f; // steady-state equaliser, per frame
+        Array.Clear(_spectrum);
+        for (int k = 1; k < half; k++)
+        {
+            double frequency = _magnitudes[k] > 1e-15 ? _frequencySums[k] / _magnitudes[k] : k;
+            _synthesisPhase[k] = Math.IEEERemainder(_synthesisPhase[k] + frequency * phaseStep, twoPi);
+            _spectrum[k] = Complex.FromPolarCoordinates(_magnitudes[k], _synthesisPhase[k]);
+            _spectrum[size - k] = Complex.Conjugate(_spectrum[k]);
+        }
+        Fft(true, size);
+        for (int i = 0; i < size; i++)
+        {
+            int destination = (_outputPosition + i) % _output.Length;
+            // Periodic Hann squared sums to 1.5 at 4x overlap.
+            _output[destination] += (float)(_spectrum[i].Real * _window[i * windowStride] * (2.0 / 3) * _frameGain);
+        }
+    }
+
+    /// <summary>Radix-2 FFT over the first <paramref name="size"/> bins; the largest size is 2048.</summary>
+    private void Fft(bool inverse, int size)
+    {
+        int bits = 0;
+        while ((1 << bits) < size) bits++;
+        for (int i = 0; i < size; i++)
+        {
+            int j = _reverse[i] >> (11 - bits);
+            if (j > i) (_spectrum[i], _spectrum[j]) = (_spectrum[j], _spectrum[i]);
+        }
+        for (int length = 2; length <= size; length *= 2)
+        {
+            int half = length / 2, stride = MaxSize / length;
+            for (int begin = 0; begin < size; begin += length)
+                for (int j = 0; j < half; j++)
+                {
+                    var w = _twiddles[j * stride];
+                    if (inverse) w = Complex.Conjugate(w);
+                    var even = _spectrum[begin + j];
+                    var odd = _spectrum[begin + j + half] * w;
+                    _spectrum[begin + j] = even + odd;
+                    _spectrum[begin + j + half] = even - odd;
+                }
+        }
+        if (inverse)
+            for (int i = 0; i < size; i++) _spectrum[i] /= size;
+    }
+}
+
+/// <summary>Modulated fractional delay. Vibrato always has a fixed delay; chorus adds up to 10 ms.</summary>
+internal sealed class GuitarModulation
+{
+    public const int VibratoBaseDelay = GuitarLatency.VibratoDelaySamples;
+    private const int MaxDelay = 1024;
+    private readonly float[] _buffer = new float[MaxDelay];
+    private int _position;
+    private double _vibratoPhase, _chorusPhase;
+    private float _vibratoDepth = 25, _vibratoRate = 5, _chorusDepth = 4, _chorusRate = .8;
+
+    /// <summary>
+    /// Delay modulation gives pitch factor 1 + D'. With depth in cents, the needed excursion is
+    /// A = (2^(cents/1200) - 1) * rate / (2*pi*rate) samples, clamped so the delay stays positive.
+    /// </summary>
+    public float Vibrato(float input, double depthCents, double rateHz)
+    {
+        DspMath.Smooth(ref _vibratoDepth, depthCents);
+        DspMath.Smooth(ref _vibratoRate, rateHz);
+        _buffer[_position] = input;
+        double excursion = (Math.Pow(2, _vibratoDepth / 1200.0) - 1) * SoundMixer.SampleRate / (2 * Math.PI * _vibratoRate);
+        excursion = Math.Clamp(excursion, 0, VibratoBaseDelay - 32);
+        double delay = VibratoBaseDelay + excursion * Math.Sin(2 * Math.PI * _vibratoPhase);
+        _vibratoPhase = (_vibratoPhase + _vibratoRate / SoundMixer.SampleRate) % 1;
+        float value = Read(delay);
+        _position = (_position + 1) % MaxDelay;
+        return value;
+    }
+
+    public float Chorus(float input, double depthMs, double rateHz)
+    {
+        DspMath.Smooth(ref _chorusDepth, depthMs);
+        DspMath.Smooth(ref _chorusRate, rateHz);
+        _buffer[_position] = input;
+        double center = 288 + _chorusDepth * 24; // 6 ms + depth
+        double modulation = Math.Sin(2 * Math.PI * _chorusPhase) * _chorusDepth * 24;
+        _chorusPhase = (_chorusPhase + _chorusRate / SoundMixer.SampleRate) % 1;
+        float delayed = Read(center + modulation);
+        _position = (_position + 1) % MaxDelay;
+        return input * .7f + delayed * .7f;
+    }
+
+    private float Read(double delay)
+    {
+        delay = Math.Clamp(delay, 1, MaxDelay - 2);
+        int whole = (int)delay;
+        float fraction = (float)(delay - whole);
+        int first = _position - whole;
+        if (first < 0) first += MaxDelay;
+        int second = first - 1;
+        if (second < 0) second += MaxDelay;
+        return _buffer[first] + (_buffer[second] - _buffer[first]) * fraction;
+    }
+}
+
+internal sealed class GuitarTremolo
+{
+    private double _phase;
+    private float _rate = 4.5f, _depth = .6f;
+
+    public float Process(float input, double rateHz, double depth)
+    {
+        DspMath.Smooth(ref _rate, rateHz);
+        DspMath.Smooth(ref _depth, depth);
+        double modulation = .5 - .5 * Math.Sin(2 * Math.PI * _phase);
+        _phase = (_phase + _rate / SoundMixer.SampleRate) % 1;
+        return input * (1 - _depth * (float)modulation);
+    }
+}
+
+/// <summary>Bounded soft saturation with a gentle low-pass, always attenuated: output stays below ~0.8.</summary>
+internal sealed class GuitarDrive
+{
+    private float _amount = .35f, _low;
+
+    public float Process(float input, double drive)
+    {
+        DspMath.Smooth(ref _amount, drive);
+        float gain = 1 + _amount * 24;
+        float shaped = MathF.Tanh(input * gain) / MathF.Tanh(gain) * .8f;
+        _low += .12f * (shaped - _low);
+        return DspMath.Protect(_low);
+    }
+}
+
+internal sealed class GuitarDelay
+{
+    private const int Size = SoundMixer.SampleRate * 2;
+    private readonly float[] _buffer = new float[Size];
+    private int _position;
+    private float _time = 340, _feedback = .28f;
+
+    public float Process(float input, double timeMs, double feedback)
+    {
+        DspMath.Smooth(ref _time, timeMs, .0005f);
+        DspMath.Smooth(ref _feedback, feedback);
+        double samples = Math.Clamp(_time * 48, 20 * 48, Size - 2);
+        int whole = (int)samples;
+        float fraction = (float)(samples - whole);
+        int first = _position - whole;
+        if (first < 0) first += Size;
+        int second = first - 1;
+        if (second < 0) second += Size;
+        float delayed = _buffer[first] + (_buffer[second] - _buffer[first]) * fraction;
+        _buffer[_position] = Math.Clamp(input + delayed * _feedback, -8, 8);
+        _position = (_position + 1) % Size;
+        return delayed;
+    }
+}
+
+internal sealed class GuitarReverb
+{
+    private sealed class Comb(int length)
+    {
+        private readonly float[] _buffer = new float[length];
+        private int _index;
+        private float _low;
+        public float Process(float input, float feedback)
+        {
+            float y = _buffer[_index];
+            _low += .4f * (y - _low);
+            _buffer[_index] = input + _low * feedback;
+            _index = (_index + 1) % _buffer.Length;
+            return y;
+        }
+    }
+    private sealed class AllPass(int length)
+    {
+        private readonly float[] _buffer = new float[length];
+        private int _index;
+        public float Process(float input)
+        {
+            float delayed = _buffer[_index];
+            float y = delayed - .5f * input;
+            _buffer[_index] = input + .5f * y;
+            _index = (_index + 1) % _buffer.Length;
+            return y;
+        }
+    }
+    private readonly Comb[] _combs = [new(1201), new(1327), new(1453), new(1571)];
+    private readonly AllPass[] _diffusers = [new(211), new(547)];
+    private float _feedback = .74f;
+
+    public float Process(float input, double size)
+    {
+        DspMath.Smooth(ref _feedback, .55 + Math.Clamp(size, 0, .9) * .35);
+        float wet = 0;
+        foreach (var comb in _combs) wet += comb.Process(input * .2f, _feedback);
+        foreach (var diffuser in _diffusers) wet = diffuser.Process(wet);
+        return wet;
+    }
+}
+
+/// <summary>Downward expander: opens fast, closes slowly, with hysteresis so a decaying note is not chopped.</summary>
+internal sealed class GuitarGate
+{
+    private float _level, _gain = 1, _threshold = .0003f;
+
+    public float Process(float input, double thresholdDb)
+    {
+        if (thresholdDb <= -79.9)
+        {
+            _gain += (1 - _gain) * .01f;
+            return input * _gain;
+        }
+        DspMath.Smooth(ref _threshold, MathF.Pow(10, (float)thresholdDb / 20), .05f);
+        float close = _threshold * .6f;
+        float magnitude = Math.Abs(input);
+        _level += (magnitude - _level) * (magnitude > _level ? .02f : .0004f);
+        bool open = _level > (_gain > .01f ? close : _threshold);
+        _gain += ((open ? 1 : 0) - _gain) * (open ? .01f : .0003f);
+        if (_gain < 1e-5f) _gain = 0;
+        return input * _gain;
+    }
+}
+
+/// <summary>
+/// Guitar path. Applies the insert chain and mixes the independent headphone tap.
+/// The clean tap is sample-exact and undelayed; do not blend both taps with a latency effect.
+/// </summary>
+public sealed class GuitarGraph
+{
+    private readonly GuitarProcessor _processor = new();
+    private GuitarSettings _settings = new(), _block = new();
+    private int _panic, _effectEpoch, _muted;
+    private float _processedLevel = 1, _cleanLevel, _muteGain = 1;
+
+    public bool IsPanicked => Volatile.Read(ref _panic) != 0;
+    /// <summary>Increments when the insert effect changes so the host can drop the old effect's tail.</summary>
+    public int EffectEpoch => Volatile.Read(ref _effectEpoch);
+
+    public int LatencySamples => _block.Enabled
+        ? GuitarProcessor.Latency(_block.Effect, _block.WindowSize)
+        : 0;
+    public void Publish(GuitarSettings settings)
+    {
+        var valid = settings.Validated();
+        var previous = _settings;
+        Volatile.Write(ref _settings, valid);
+        if (previous.Effect != valid.Effect || previous.Enabled != valid.Enabled)
+            Interlocked.Increment(ref _effectEpoch);
+    }
+    public void SetPanic(bool panic) => Volatile.Write(ref _panic, panic ? 1 : 0);
+    /// <summary>Reuses the existing microphone-mute control in guitar mode.</summary>
+    public void SetMuted(bool muted) => Volatile.Write(ref _muted, muted ? 1 : 0);
+    public void BeginBlock() => _block = Volatile.Read(ref _settings);
+
+    public void Process(float input, out float transmission, out float monitor)
+    {
+        var s = _block;
+        if (IsPanicked)
+        {
+            transmission = monitor = 0;
+            return;
+        }
+        input = float.IsFinite(input) ? Math.Clamp(input, -8, 8) : 0;
+        float gate = DspMath.Smooth(ref _muteGain, Volatile.Read(ref _muted) != 0 ? 0 : 1);
+        float processed = _processor.Process(input * gate, s);
+        float clean = input * gate;
+        DspMath.Smooth(ref _processedLevel, s.MonitorProcessed ? 1 : 0, .002f);
+        DspMath.Smooth(ref _cleanLevel, s.MonitorClean ? 1 : 0, .002f);
+        transmission = DspMath.Protect(processed);
+        // Headphone gain (routes tab) is applied by the host, just like in the voice path.
+        monitor = DspMath.Protect(processed * _processedLevel + clean * _cleanLevel);
+    }
+}
