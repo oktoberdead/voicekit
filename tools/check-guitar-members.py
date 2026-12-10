@@ -31,7 +31,13 @@ def members(body: str) -> set[str]:
     return set(props) | set(methods)
 
 
+def enum_members(path: Path, name: str) -> set[str]:
+    body = type_body(path, f"enum {name}")
+    return set(re.findall(r"^\s*(\w+)\s*(?:=|,)", body, flags=re.MULTILINE))
+
+
 SETTINGS_MEMBERS = members(type_body(SETTINGS, "sealed record GuitarSettings"))
+STAGE_MEMBERS = enum_members(SETTINGS, "GuitarStages")
 GRAPH_MEMBERS = members(type_body(DSP, "public sealed class GuitarGraph"))
 PROCESSOR_MEMBERS = members(type_body(DSP, "public sealed class GuitarProcessor"))
 
@@ -68,6 +74,14 @@ def main() -> int:
     window = references(WINDOW, ("g",))
     noisy = {"Value", "SelectedIndex", "IsChecked", "Text", "Audio", "Guitar", "Effects"}
     ok &= report("MainWindow -> GuitarSettings", sorted(n for n in window - SETTINGS_MEMBERS - noisy if n[0].isupper()))
+
+    # Enum members used as GuitarStages.X must exist on the enum (the `All` vs `AllStages` mix-up).
+    stages_used: set[str] = set()
+    for path in ROOT.rglob("*.cs"):
+        if any(part in str(path) for part in ("/bin/", "/obj/")):
+            continue
+        stages_used |= set(re.findall(r"\bGuitarStages\.(\w+)", path.read_text()))
+    ok &= report("GuitarStages enum members", sorted(stages_used - STAGE_MEMBERS))
 
     # Latency is reported from the processor; make sure the property still exists.
     ok &= report("Latency property", [] if "CurrentLatency" in PROCESSOR_MEMBERS else ["CurrentLatency"])

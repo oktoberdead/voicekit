@@ -28,7 +28,7 @@ public class GuitarTests
     [InlineData(GuitarStages.Delay)]
     [InlineData(GuitarStages.Reverb)]
     [InlineData(GuitarStages.Pitch)]
-    [InlineData(GuitarStages.All)] // every slot at once must still be bounded
+    [InlineData(GuitarSettings.AllStages)] // every slot at once must still be bounded
     public void EveryEffectStaysFiniteAndBounded(GuitarStages stages)
     {
         var graph = new GuitarGraph();
@@ -203,7 +203,7 @@ public class GuitarTests
                  {
                      GuitarStages.Pitch, GuitarStages.Boost, GuitarStages.Drive, GuitarStages.Cabinet, GuitarStages.Vibrato,
                      GuitarStages.Chorus, GuitarStages.Tremolo, GuitarStages.Delay, GuitarStages.Reverb,
-                     GuitarStages.All
+                     GuitarSettings.AllStages
                  })
         {
             double difference = Difference(stages);
@@ -279,7 +279,7 @@ public class GuitarTests
         var graph = new GuitarGraph();
         graph.Publish(settings);
         graph.BeginBlock();
-        Assert.Equal(GuitarStages.All, graph.CurrentStages);
+        Assert.Equal(GuitarSettings.AllStages, graph.CurrentStages);
         Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, graph.LatencySamples);
     }
 
