@@ -8,22 +8,35 @@ namespace VoiceKit.Core;
 /// </summary>
 public sealed class GuitarProcessor
 {
-    private const int FadeSamples = 240; // 5 ms, masks effect switches
+    private const int FadeSamples = 240; // 5 ms, masks slot/chain switches
+    // Fixed pedalboard order. Dirt before modulation, time effects last; this is what players expect.
+    private static readonly (GuitarStages Stage, int Order)[] Order =
+    [
+        (GuitarStages.Pitch, 0), (GuitarStages.Drive, 1), (GuitarStages.Cabinet, 2),
+        (GuitarStages.Vibrato, 3), (GuitarStages.Chorus, 4), (GuitarStages.Tremolo, 5),
+        (GuitarStages.Delay, 6), (GuitarStages.Reverb, 7)
+    ];
     private readonly GuitarPitchShifter _pitch = new();
     private readonly GuitarModulation _modulation = new();
     private readonly GuitarTremolo _tremolo = new();
     private readonly GuitarDrive _drive = new();
+    private readonly GuitarCabinet _cabinet = new();
     private readonly GuitarDelay _delay = new();
     private readonly GuitarReverb _reverb = new();
     private readonly GuitarGate _gate = new();
     private readonly GuitarInputFilter _filter = new();
     private readonly float[] _align = new float[GuitarPitchShifter.MaxSize + 1];
     private int _alignPosition;
-    private GuitarEffect _effect;
+    private GuitarStages _active;
     private int _fade = FadeSamples;
-    private float _mix = 1, _inputGain = 1, _outputGain = 1, _previousDry;
+    private float _inputGain = 1, _outputGain = 1, _previousDry;
+    private int _currentLatency;
 
-    public GuitarEffect CurrentEffect => _effect;
+    /// <summary>Slots the audio thread is running right now.</summary>
+    public GuitarStages CurrentStages => _active;
+
+    /// <summary>Latency of the chain the audio thread is running (one window and/or the vibrato line).</summary>
+    public int CurrentLatency => _currentLatency;
 
     public float Process(float input, in GuitarSettings settings, float send = 1)
     {
@@ -32,66 +45,62 @@ public sealed class GuitarProcessor
         DspMath.Smooth(ref _outputGain, settings.OutputGain);
         float filtered = _filter.Process(input, settings.HighPassHz);
         float dry = _gate.Process(filtered * _inputGain, settings.GateThresholdDb);
-        var wanted = settings.Enabled ? settings.Effect : GuitarEffect.Clean;
-        if (wanted != _effect)
+
+        // Pitch at 0 st is bypassed: it would only add a window of latency and change nothing.
+        var wanted = settings.ActiveStages;
+        if (!settings.PitchActive) wanted &= ~GuitarStages.Pitch;
+        if (wanted != _active)
         {
-            _effect = wanted;
+            _active = wanted;
             _fade = 0;
         }
         if (_fade < FadeSamples) _fade++;
-        DspMath.Smooth(ref _mix, settings.Mix);
-        int latency = Latency(_effect, settings.WindowSize);
+        _currentLatency = _active == GuitarStages.None ? 0 : GuitarLatency.AlgorithmSamples(settings);
 
-        float wet;
-        switch (_effect)
+        float signal = dry;
+        for (int i = 0; i < Order.Length; i++)
         {
-            case GuitarEffect.Pitch:
-                wet = _pitch.Process(dry, settings.PitchSemitones, settings.WindowSize);
-                break;
-            case GuitarEffect.Vibrato:
-                wet = _modulation.Vibrato(dry, settings.VibratoDepthCents, settings.VibratoRateHz);
-                break;
-            case GuitarEffect.Chorus:
-                wet = _modulation.Chorus(dry, settings.ChorusDepthMs, settings.ChorusRateHz);
-                break;
-            case GuitarEffect.Tremolo:
-                wet = _tremolo.Process(dry, settings.TremoloRateHz, settings.TremoloDepth);
-                break;
-            case GuitarEffect.Drive:
-                wet = _drive.Process(dry, settings.Drive);
-                break;
-            // Delay and reverb keep the dry signal and add a wet send.
-            // The send is gated by mute; the effect keeps running so its tail decays instead of clicking.
-            case GuitarEffect.Delay:
-                wet = dry * send + _delay.Process(dry * send, settings.DelayMs, settings.DelayFeedback) * _mix;
-                break;
-            case GuitarEffect.Reverb:
-                wet = dry * send + _reverb.Process(dry * send, settings.ReverbSize) * _mix;
-                break;
-            default:
-                wet = dry;
-                break;
+            var stage = Order[i].Stage;
+            if ((_active & stage) == 0) continue;
+            switch (stage)
+            {
+                case GuitarStages.Pitch:
+                    signal = _pitch.Process(signal, settings.PitchSemitones, settings.WindowSize);
+                    break;
+                case GuitarStages.Drive:
+                    signal = DspMath.Lerp(signal, _drive.Process(signal, settings.Drive), (float)settings.DriveMix);
+                    break;
+                case GuitarStages.Cabinet:
+                    signal = _cabinet.Process(signal, settings.CabinetHz);
+                    break;
+                case GuitarStages.Vibrato:
+                    signal = _modulation.Vibrato(signal, settings.VibratoDepthCents, settings.VibratoRateHz);
+                    break;
+                case GuitarStages.Chorus:
+                    signal = DspMath.Lerp(signal, _modulation.Chorus(signal, settings.ChorusDepthMs, settings.ChorusRateHz),
+                        (float)settings.ChorusMix);
+                    break;
+                case GuitarStages.Tremolo:
+                    signal = _tremolo.Process(signal, settings.TremoloRateHz, settings.TremoloDepth);
+                    break;
+                case GuitarStages.Delay:
+                    // Time effects keep the dry signal and add a gated send; the send closes on mute so
+                    // the tail decays instead of clicking.
+                    signal += _delay.Process(signal * send, settings.DelayMs, settings.DelayFeedback) * (float)settings.DelayMix;
+                    break;
+                case GuitarStages.Reverb:
+                    signal += _reverb.Process(signal * send, settings.ReverbSize) * (float)settings.ReverbMix;
+                    break;
+            }
         }
-        if (_effect is not (GuitarEffect.Delay or GuitarEffect.Reverb))
-        {
-            // Keep the dry branch time-aligned with a latency-adding effect, otherwise a partial Mix combs.
-            // A switched-off pitch shifter still runs its delay line (it outputs the input), so the
-            // reported latency stays honest even while the effect is set to 0 semitones.
-            float aligned = LatencyDry(dry, latency);
-            wet = aligned + (wet - aligned) * (_effect == GuitarEffect.Clean ? 0 : _mix);
-        }
-        if (_fade < FadeSamples) wet = _previousDry + (wet - _previousDry) * (_fade / (float)FadeSamples);
-        _previousDry = dry;
-        return DspMath.Protect(wet * _outputGain);
+
+        // Align the reference with the chain's own latency so the switch fade does not comb.
+        float latency = LatencyDry(dry, _currentLatency);
+        float output = latency + (signal - latency) * (float)settings.Mix;
+        if (_fade < FadeSamples) output = _previousDry + (output - _previousDry) * (_fade / (float)FadeSamples);
+        _previousDry = latency;
+        return DspMath.Protect(output * _outputGain);
     }
-
-    /// <summary>Fixed latency of an effect branch, in samples, excluding driver and host buffering.</summary>
-    public static int Latency(GuitarEffect effect, int windowSize) => effect switch
-    {
-        GuitarEffect.Pitch => GuitarLatency.NormalizeWindow(windowSize),
-        GuitarEffect.Vibrato => GuitarModulation.VibratoBaseDelay,
-        _ => 0
-    };
 
     private float LatencyDry(float dry, int delay)
     {
@@ -337,6 +346,60 @@ internal sealed class GuitarDrive
     }
 }
 
+/// <summary>
+/// Speaker-cabinet approximation: a smooth low-pass plus a broad upper-mid bump. It cannot make a mic'd
+/// acoustic sound like an amp, but it removes the harsh fizz that raw distortion produces.
+/// </summary>
+internal sealed class GuitarCabinet
+{
+    private readonly GuitarBiquad _lowPass = new();
+    private readonly GuitarBiquad _presence = new();
+    private float _corner = 3800;
+
+    public float Process(float input, double cornerHz)
+    {
+        DspMath.Smooth(ref _corner, cornerHz, .002f);
+        _lowPass.SetLowPass(_corner, .75, SoundMixer.SampleRate);
+        _presence.SetPeaking(2600, 1.1, 2.5, SoundMixer.SampleRate);
+        return _lowPass.Process(_presence.Process(input));
+    }
+}
+
+/// <summary>Small RBJ biquad with coefficients recomputed only when a parameter changes.</summary>
+internal sealed class GuitarBiquad
+{
+    private float _b0, _b1, _b2, _a1, _a2, _x1, _x2, _y1, _y2;
+    private double _kind, _f, _q, _gain;
+
+    public void SetLowPass(double frequency, double q, int rate)
+    {
+        if (Math.Abs(frequency - _f) < .5 && _kind == 0 && Math.Abs(q - _q) < .001) return;
+        _kind = 0; _f = frequency; _q = q;
+        double w = 2 * Math.PI * Math.Clamp(frequency, 20, rate * .45) / rate;
+        double alpha = Math.Sin(w) / (2 * q), cos = Math.Cos(w), a0 = 1 + alpha;
+        _b0 = (float)((1 - cos) / 2 / a0); _b1 = (float)((1 - cos) / a0); _b2 = _b0;
+        _a1 = (float)(-2 * cos / a0); _a2 = (float)((1 - alpha) / a0);
+    }
+
+    public void SetPeaking(double frequency, double q, double gainDb, int rate)
+    {
+        if (Math.Abs(frequency - _f) < .5 && _kind == 1 && Math.Abs(q - _q) < .001 && Math.Abs(gainDb - _gain) < .01) return;
+        _kind = 1; _f = frequency; _q = q; _gain = gainDb;
+        double a = Math.Pow(10, gainDb / 40), w = 2 * Math.PI * Math.Clamp(frequency, 20, rate * .45) / rate;
+        double alpha = Math.Sin(w) / (2 * q), cos = Math.Cos(w), a0 = 1 + alpha / a;
+        _b0 = (float)((1 + alpha * a) / a0); _b1 = (float)(-2 * cos / a0); _b2 = (float)((1 - alpha * a) / a0);
+        _a1 = (float)(-2 * cos / a0); _a2 = (float)((1 - alpha / a) / a0);
+    }
+
+    public float Process(float x)
+    {
+        float y = _b0 * x + _b1 * _x1 + _b2 * _x2 - _a1 * _y1 - _a2 * _y2;
+        _x2 = _x1; _x1 = x; _y2 = _y1; _y1 = y;
+        if (!float.IsFinite(y)) { _y1 = _y2 = 0; return 0; }
+        return y;
+    }
+}
+
 internal sealed class GuitarDelay
 {
     private const int Size = SoundMixer.SampleRate * 2;
@@ -460,20 +523,19 @@ public sealed class GuitarGraph
     private float _processedLevel = 1, _cleanLevel, _muteGain = 1;
 
     public bool IsPanicked => Volatile.Read(ref _panic) != 0;
-    /// <summary>The effect the audio thread is currently running (after BeginBlock).</summary>
-    public GuitarEffect CurrentEffect => _processor.CurrentEffect;
-    /// <summary>Increments when the insert effect changes so the host can drop the old effect's tail.</summary>
+    /// <summary>Slots the audio thread is currently running (after BeginBlock).</summary>
+    public GuitarStages CurrentStages => _processor.CurrentStages;
+    /// <summary>Increments when the slot set changes so the host can drop the previous slots' tails.</summary>
     public int EffectEpoch => Volatile.Read(ref _effectEpoch);
 
-    public int LatencySamples => _block.Enabled
-        ? GuitarProcessor.Latency(_block.Effect, _block.WindowSize)
-        : 0;
+    /// <summary>Latency of the slots the audio thread is actually running.</summary>
+    public int LatencySamples => _processor.CurrentLatency;
     public void Publish(GuitarSettings settings)
     {
         var valid = settings.Validated();
         var previous = _settings;
         Volatile.Write(ref _settings, valid);
-        if (previous.Effect != valid.Effect || previous.Enabled != valid.Enabled)
+        if (previous.ActiveStages != valid.ActiveStages)
             Interlocked.Increment(ref _effectEpoch);
     }
     public void SetPanic(bool panic) => Volatile.Write(ref _panic, panic ? 1 : 0);

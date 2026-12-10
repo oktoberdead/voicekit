@@ -181,20 +181,20 @@ public partial class MainWindow : Window
         }
         finally { _applying = false; }
     }
-    private static readonly string[] EffectNames =
-    [
-        "Clean · без эффекта", "Pitch · транспонирование", "Vibrato · вибрато", "Chorus · хорус",
-        "Tremolo · тремоло", "Drive · перегруз", "Delay · дилей", "Reverb · реверберация"
-    ];
     private void PopulateGuitar()
     {
         var g = _settings.Guitar.Validated();
         _guitarUi = true;
         try
         {
-            if (GuitarEffectBox.Items.Count != EffectNames.Length)
-                GuitarEffectBox.ItemsSource = EffectNames;
-            GuitarEffectBox.SelectedIndex = (int)g.Effect;
+            StagePitch.IsChecked = (g.ActiveStages & GuitarStages.Pitch) != 0;
+            StageDrive.IsChecked = (g.ActiveStages & GuitarStages.Drive) != 0;
+            StageCabinet.IsChecked = (g.ActiveStages & GuitarStages.Cabinet) != 0;
+            StageVibrato.IsChecked = (g.ActiveStages & GuitarStages.Vibrato) != 0;
+            StageChorus.IsChecked = (g.ActiveStages & GuitarStages.Chorus) != 0;
+            StageTremolo.IsChecked = (g.ActiveStages & GuitarStages.Tremolo) != 0;
+            StageDelay.IsChecked = (g.ActiveStages & GuitarStages.Delay) != 0;
+            StageReverb.IsChecked = (g.ActiveStages & GuitarStages.Reverb) != 0;
             GuitarWindowBox.SelectedIndex = GuitarLatency.NormalizeWindow(g.WindowSize) switch { 512 => 0, 2048 => 2, _ => 1 };
             GuitarMix.Value = g.Mix;
             GuitarPitch.Value = g.PitchSemitones;
@@ -202,12 +202,17 @@ public partial class MainWindow : Window
             GuitarVibratoRate.Value = g.VibratoRateHz;
             GuitarChorusDepth.Value = g.ChorusDepthMs;
             GuitarChorusRate.Value = g.ChorusRateHz;
+            GuitarChorusMix.Value = g.ChorusMix;
             GuitarTremoloDepth.Value = g.TremoloDepth;
             GuitarTremoloRate.Value = g.TremoloRateHz;
             GuitarDrive.Value = g.Drive;
+            GuitarDriveMix.Value = g.DriveMix;
+            GuitarCabinet.Value = g.CabinetHz;
             GuitarDelayMs.Value = g.DelayMs;
             GuitarDelayFb.Value = g.DelayFeedback;
+            GuitarDelayMix.Value = g.DelayMix;
             GuitarReverbSize.Value = g.ReverbSize;
+            GuitarReverbMix.Value = g.ReverbMix;
             GuitarGate.Value = g.GateThresholdDb;
             GuitarInput.Value = g.InputGain;
             GuitarHighPass.Value = g.HighPassHz;
@@ -219,29 +224,34 @@ public partial class MainWindow : Window
         }
         finally { _guitarUi = false; }
     }
+    private GuitarStages SelectedStages()
+    {
+        var stages = GuitarStages.None;
+        if (StagePitch.IsChecked == true) stages |= GuitarStages.Pitch;
+        if (StageDrive.IsChecked == true) stages |= GuitarStages.Drive;
+        if (StageCabinet.IsChecked == true) stages |= GuitarStages.Cabinet;
+        if (StageVibrato.IsChecked == true) stages |= GuitarStages.Vibrato;
+        if (StageChorus.IsChecked == true) stages |= GuitarStages.Chorus;
+        if (StageTremolo.IsChecked == true) stages |= GuitarStages.Tremolo;
+        if (StageDelay.IsChecked == true) stages |= GuitarStages.Delay;
+        if (StageReverb.IsChecked == true) stages |= GuitarStages.Reverb;
+        return stages;
+    }
     private void UpdateGuitarNote()
     {
-        var effect = (GuitarEffect)Math.Max(0, GuitarEffectBox.SelectedIndex);
-        var window = GuitarWindowBox.SelectedIndex switch { 0 => 512, 2 => 2048, _ => 1024 };
-        var latency = GuitarLatency.NormalizeWindow(window);
-        double ms = effect switch
-        {
-            GuitarEffect.Pitch => latency * 1000.0 / SoundMixer.SampleRate,
-            GuitarEffect.Vibrato => GuitarLatency.VibratoDelaySamples * 1000.0 / SoundMixer.SampleRate,
-            _ => 0
-        };
-        GuitarLatencyLabel.Text = $"Собственная задержка эффекта: {ms:F1} мс · окно {window}";
-        GuitarEffectNote.Text = effect switch
-        {
-            GuitarEffect.Clean => "Clean — пассивный проход без эффектов (0 мс). Гейт и усиление остаются.",
-            GuitarEffect.Pitch when Math.Abs(GuitarPitch.Value) < .05 =>
-                $"Одна STFT-ступень, задержка {ms:F1} мс. Сейчас 0 полутонов — звук не меняется; сдвинь слайдер.",
-            GuitarEffect.Pitch => $"Одна STFT-ступень, фиксированная задержка {ms:F1} мс. Не автотюн.",
-            GuitarEffect.Vibrato => $"Фиксированная задержка линии задержки {ms:F1} мс, дальше без добавлений.",
-            GuitarEffect.Drive => "Асимметричное ограничение: на 0 — почти чисто, к 1 — плотный дисторшн.",
-            GuitarEffect.Delay or GuitarEffect.Reverb => "Эффект добавлен поверх сухого сигнала; задержки собственной нет.",
-            _ => "Модуляция без добавления задержки к сухому сигналу."
-        };
+        var stages = SelectedStages();
+        int window = GuitarWindowBox.SelectedIndex switch { 0 => 512, 2 => 2048, _ => 1024 };
+        bool pitchCounts = (stages & GuitarStages.Pitch) != 0 && Math.Abs(GuitarPitch.Value) >= .05;
+        var count = System.Numerics.BitOperations.PopCount((uint)stages);
+        double ms = (pitchCounts ? window * 1000.0 / SoundMixer.SampleRate : 0)
+            + ((stages & GuitarStages.Vibrato) != 0 ? GuitarLatency.VibratoDelaySamples * 1000.0 / SoundMixer.SampleRate : 0);
+        GuitarChainLabel.Text = count == 0
+            ? "активных слотов: 0 · пассивный проход, 0 мс"
+            : $"активных слотов: {count} · своя задержка {ms:F1} мс";
+        GuitarLatencyLabel.Text = $"Задержка цепочки: {ms:F1} мс" + (pitchCounts ? $" · окно {window}" : "");
+        GuitarEffectNote.Text = stages == GuitarStages.None
+            ? "Все слоты выключены — пассивный проход (0 мс)."
+            : "Порядок фиксирован: pitch → drive → cabinet → vibrato → chorus → tremolo → delay → reverb. Delay и Reverb добавляются поверх сухого сигнала, остальные включены в основную цепь.";
     }
     private void GuitarEffectChanged(object sender, SelectionChangedEventArgs e) { if (!_guitarUi) GuitarChanged(); }
     private void GuitarToggleChanged(object sender, RoutedEventArgs e) { if (!_guitarUi) GuitarChanged(); }
@@ -251,16 +261,17 @@ public partial class MainWindow : Window
         var g = new GuitarSettings
         {
             Enabled = GuitarEnabled.IsChecked == true,
-            Effect = (GuitarEffect)Math.Max(0, GuitarEffectBox.SelectedIndex),
+            ChainVersion = 1,
+            Stages = SelectedStages(),
             WindowSize = GuitarWindowBox.SelectedIndex switch { 0 => 512, 2 => 2048, _ => 1024 },
             Mix = GuitarMix.Value,
             PitchSemitones = GuitarPitch.Value,
             VibratoDepthCents = GuitarVibratoDepth.Value, VibratoRateHz = GuitarVibratoRate.Value,
-            ChorusDepthMs = GuitarChorusDepth.Value, ChorusRateHz = GuitarChorusRate.Value,
+            ChorusDepthMs = GuitarChorusDepth.Value, ChorusRateHz = GuitarChorusRate.Value, ChorusMix = GuitarChorusMix.Value,
             TremoloDepth = GuitarTremoloDepth.Value, TremoloRateHz = GuitarTremoloRate.Value,
-            Drive = GuitarDrive.Value,
-            DelayMs = GuitarDelayMs.Value, DelayFeedback = GuitarDelayFb.Value,
-            ReverbSize = GuitarReverbSize.Value,
+            Drive = GuitarDrive.Value, DriveMix = GuitarDriveMix.Value, CabinetHz = GuitarCabinet.Value,
+            DelayMs = GuitarDelayMs.Value, DelayFeedback = GuitarDelayFb.Value, DelayMix = GuitarDelayMix.Value,
+            ReverbSize = GuitarReverbSize.Value, ReverbMix = GuitarReverbMix.Value,
             GateThresholdDb = GuitarGate.Value, InputGain = GuitarInput.Value, OutputGain = GuitarOutput.Value,
             HighPassHz = GuitarHighPass.Value,
             MonitorProcessed = GuitarMonitorProcessed.IsChecked == true,

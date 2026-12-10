@@ -154,6 +154,32 @@ def drive_curve(signal, amount=1.0):
     return result
 
 
+def cabinet(signal, corner=3800.0):
+    """RBJ low-pass + 2.6 kHz presence bump, as in GuitarCabinet."""
+    def run(x, b, a):
+        y = [0.0] * len(x)
+        x1 = x2 = y1 = y2 = 0.0
+        for i, v in enumerate(x):
+            out = b[0] * v + b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2
+            x2, x1 = x1, v
+            y2, y1 = y1, out
+            y[i] = out
+        return y
+    w = 2 * math.pi * 2600 / RATE
+    alpha = math.sin(w) / (2 * 1.1)
+    a = 10 ** (2.5 / 40)
+    cos = math.cos(w)
+    a0 = 1 + alpha / a
+    x = run(signal, ((1 + alpha * a) / a0, -2 * cos / a0, (1 - alpha * a) / a0),
+            (1, -2 * cos / a0, (1 - alpha / a) / a0))
+    w = 2 * math.pi * corner / RATE
+    alpha = math.sin(w) / (2 * .75)
+    cos = math.cos(w)
+    a0 = 1 + alpha
+    return run(x, ((1 - cos) / 2 / a0, (1 - cos) / a0, (1 - cos) / 2 / a0),
+               (1, -2 * cos / a0, (1 - alpha) / a0))
+
+
 def gate_curve(signal, threshold_db):
     threshold = 10 ** (threshold_db / 20)
     level = gain = 0.0
@@ -227,6 +253,16 @@ def main():
     peak = max(abs(v) for v in driven)
     ok &= check(f"drive changes the signal (error {change:.0f}) and stays below 0.99 (peak {peak:.2f})",
                 change > 1000 and peak < .99)
+
+    # Cabinet must darken the fizz without gutting the note.
+    def level(freq):
+        x = [.3 * math.sin(2 * math.pi * freq * i / RATE) for i in range(RATE)]
+        y = cabinet(x)
+        half = RATE // 2
+        return math.sqrt(sum(v * v for v in y[half:]) / (len(y) - half)) / math.sqrt(sum(v * v for v in x[half:]) / (len(x) - half))
+    low, high = level(200), level(8000)
+    ok &= check(f"cabinet keeps 200 Hz ({20 * math.log10(low):+.1f} dB) and cuts 8 kHz ({20 * math.log10(high):+.1f} dB)",
+                low > .85 and high < .25)
 
     for hz, limit in ((50, .25), (196, .40)):
         source = [.3 * math.sin(2 * math.pi * hz * i / RATE) for i in range(2 * RATE)]

@@ -9,7 +9,7 @@ public class GuitarTests
     public void CleanIsPassiveAndTakesNoLatency()
     {
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Clean, GateThresholdDb = -80 });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -80 });
         graph.BeginBlock();
         for (int i = 0; i < 4800; i++)
         {
@@ -17,24 +17,25 @@ public class GuitarTests
             graph.Process(input, out float transmission, out _);
             Assert.Equal(input, transmission, 4f);
         }
-        Assert.Equal(0, GuitarLatency.AlgorithmSamples(new() { Enabled = true, Effect = GuitarEffect.Clean }));
+        Assert.Equal(0, GuitarLatency.AlgorithmSamples(new() { Enabled = true, ChainVersion = 1 }));
     }
 
     [Theory]
-    [InlineData(GuitarEffect.Vibrato)]
-    [InlineData(GuitarEffect.Chorus)]
-    [InlineData(GuitarEffect.Tremolo)]
-    [InlineData(GuitarEffect.Drive)]
-    [InlineData(GuitarEffect.Delay)]
-    [InlineData(GuitarEffect.Reverb)]
-    [InlineData(GuitarEffect.Pitch)]
-    public void EveryEffectStaysFiniteAndBounded(GuitarEffect effect)
+    [InlineData(GuitarStages.Vibrato)]
+    [InlineData(GuitarStages.Chorus)]
+    [InlineData(GuitarStages.Tremolo)]
+    [InlineData(GuitarStages.Drive)]
+    [InlineData(GuitarStages.Delay)]
+    [InlineData(GuitarStages.Reverb)]
+    [InlineData(GuitarStages.Pitch)]
+    [InlineData(GuitarStages.All)] // every slot at once must still be bounded
+    public void EveryEffectStaysFiniteAndBounded(GuitarStages stages)
     {
         var graph = new GuitarGraph();
         graph.Publish(new()
         {
-            Enabled = true, Effect = effect, InputGain = 8, OutputGain = 2, Mix = 1,
-            Drive = 1, DelayFeedback = .85, ReverbSize = .9, PitchSemitones = 12,
+            Enabled = true, ChainVersion = 1, Stages = stages, InputGain = 8, OutputGain = 2, Mix = 1,
+            Drive = 1, DelayFeedback = .85, DelayMix = 1, ReverbSize = .9, ReverbMix = 1, PitchSemitones = 12,
             MonitorClean = true, MonitorProcessed = true
         });
         graph.BeginBlock();
@@ -54,7 +55,7 @@ public class GuitarTests
         // Unlike the voice graph, the guitar graph has no way to reach the vocoder/robot/echo chain:
         // the clean tap plus zero-latency effects must reproduce a plain sine.
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Clean, GateThresholdDb = -80, OutputGain = 1 });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -80, OutputGain = 1 });
         graph.BeginBlock();
         double energy = 0;
         for (int i = 0; i < 48000; i++)
@@ -69,7 +70,7 @@ public class GuitarTests
     public void PanicAndMuteSilenceBothTaps()
     {
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Delay, MonitorProcessed = true, MonitorClean = true });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Delay, MonitorProcessed = true, MonitorClean = true });
         graph.BeginBlock();
         for (int i = 0; i < 20000; i++) graph.Process(.4f, out _, out _);
         graph.SetPanic(true);
@@ -96,7 +97,7 @@ public class GuitarTests
     {
         foreach (int size in new[] { 512, 1024, 2048 })
         {
-            var settings = new GuitarSettings { Enabled = true, Effect = GuitarEffect.Pitch, WindowSize = size };
+            var settings = new GuitarSettings { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch, WindowSize = size };
             Assert.Equal(size, GuitarLatency.AlgorithmSamples(settings));
             Assert.InRange(GuitarLatency.Milliseconds(settings), 10.6, 42.7);
         }
@@ -108,7 +109,8 @@ public class GuitarTests
         var processor = new GuitarProcessor();
         var settings = new GuitarSettings
         {
-            Enabled = true, Effect = GuitarEffect.Pitch, PitchSemitones = 12, WindowSize = 512, GateThresholdDb = -80
+            Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch,
+            PitchSemitones = 12, WindowSize = 512, GateThresholdDb = -80
         };
         var output = new float[SoundMixer.SampleRate];
         for (int i = 0; i < output.Length; i++)
@@ -143,7 +145,7 @@ public class GuitarTests
     public void GateClosesOnSilenceAndReopensOnSignal()
     {
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Clean, GateThresholdDb = -50, InputGain = 1 });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -50, InputGain = 1 });
         graph.BeginBlock();
         float quiet = 1;
         for (int i = 0; i < 24000; i++) graph.Process(.0005f * MathF.Sin(i * .1f), out quiet, out _);
@@ -160,31 +162,32 @@ public class GuitarTests
     [Fact]
     public void GuitarSettingsAndModeSurviveSettingsRoundTrip()
     {
-        var settings = new AppSettings { Guitar = new() { Enabled = true, Effect = GuitarEffect.Delay, DelayMs = 420, MonitorClean = true } };
+        var settings = new AppSettings { Guitar = new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Delay, DelayMs = 420, MonitorClean = true } };
         string json = System.Text.Json.JsonSerializer.Serialize(settings,
             new System.Text.Json.JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } });
         var restored = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json,
             new System.Text.Json.JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } })!;
         Assert.True(restored.Guitar.Enabled);
-        Assert.Equal(GuitarEffect.Delay, restored.Guitar.Effect);
+        Assert.Equal(GuitarStages.Delay, restored.Guitar.Stages);
         Assert.Equal(420, restored.Guitar.DelayMs);
         Assert.True(restored.Guitar.MonitorClean);
         Assert.True(restored.Audio.Effects.Enabled); // voice defaults untouched by guitar mode
     }
 
     [Fact]
-    public void EveryEffectActuallyChangesTheSignal()
+    public void EverySlotActuallyChangesTheSignal()
     {
         // Regression guard for the bug where the guitar graph never captured its settings and every
-        // effect silently behaved like Clean.
-        static double Difference(GuitarEffect effect, Action<GuitarSettings>? tweak = null)
+        // slot silently behaved like a bypass.
+        static double Difference(GuitarStages stages)
         {
             var processor = new GuitarProcessor();
             var settings = new GuitarSettings
             {
-                Enabled = true, Effect = effect, GateThresholdDb = -80, Mix = 1,
-                DelayMs = 60, DelayFeedback = .5, ReverbSize = .8, PitchSemitones = 12,
-                Drive = 1, VibratoDepthCents = 100, ChorusDepthMs = 6, TremoloDepth = 1
+                Enabled = true, ChainVersion = 1, Stages = stages, GateThresholdDb = -80, Mix = 1,
+                DelayMs = 60, DelayFeedback = .5, DelayMix = 1, ReverbSize = .8, ReverbMix = 1,
+                PitchSemitones = 12, WindowSize = 512, Drive = 1, DriveMix = 1, CabinetHz = 2000,
+                VibratoDepthCents = 100, ChorusDepthMs = 6, ChorusMix = 1, TremoloDepth = 1
             };
             double error = 0;
             for (int i = 0; i < 24000; i++)
@@ -195,23 +198,50 @@ public class GuitarTests
             }
             return error;
         }
-        Assert.True(Difference(GuitarEffect.Clean) < 1, "Clean must be transparent");
-        foreach (var effect in new[] { GuitarEffect.Pitch, GuitarEffect.Vibrato, GuitarEffect.Chorus,
-                     GuitarEffect.Tremolo, GuitarEffect.Drive, GuitarEffect.Delay, GuitarEffect.Reverb })
+        Assert.True(Difference(GuitarStages.None) < 1, "an empty chain must be transparent");
+        foreach (var stages in new[]
+                 {
+                     GuitarStages.Pitch, GuitarStages.Drive, GuitarStages.Cabinet, GuitarStages.Vibrato,
+                     GuitarStages.Chorus, GuitarStages.Tremolo, GuitarStages.Delay, GuitarStages.Reverb,
+                     GuitarStages.All
+                 })
         {
-            double difference = Difference(effect);
-            Assert.True(difference > 10, $"{effect} produced no audible change ({difference:F2})");
+            double difference = Difference(stages);
+            Assert.True(difference > 10, $"{stages} produced no audible change ({difference:F2})");
         }
     }
 
     [Fact]
-    public void GraphPublishesTheSelectedEffectIntoTheBlock()
+    public void StackingSlotsKeepsTheDocumentedOrderAndLatency()
     {
-        // Mirrors the AudioEngine contract: publish, then BeginBlock, then the effect is active.
+        // Delay/reverb are additive sends; dirt and modulation are insert effects. Order is fixed in
+        // the DSP, so the only thing worth asserting here is latency and that stacking stays bounded.
+        var settings = new GuitarSettings
+        {
+            Enabled = true, ChainVersion = 1,
+            Stages = GuitarStages.Drive | GuitarStages.Cabinet | GuitarStages.Delay | GuitarStages.Reverb
+        };
+        Assert.Equal(0, GuitarLatency.AlgorithmSamples(settings));
+        settings = settings with { Stages = settings.Stages | GuitarStages.Vibrato };
+        Assert.Equal(GuitarLatency.VibratoDelaySamples, GuitarLatency.AlgorithmSamples(settings));
+        settings = settings with { Stages = settings.Stages | GuitarStages.Pitch, PitchSemitones = -5, WindowSize = 2048 };
+        Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, GuitarLatency.AlgorithmSamples(settings));
+
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Drive, Drive = 1 });
+        graph.Publish(settings);
         graph.BeginBlock();
-        Assert.Equal(GuitarEffect.Drive, graph.CurrentEffect);
+        Assert.Equal(GuitarStages.All, graph.CurrentStages);
+        Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, graph.LatencySamples);
+    }
+
+    [Fact]
+    public void GraphPublishesTheSelectedSlotsIntoTheBlock()
+    {
+        // Mirrors the AudioEngine contract: publish, then BeginBlock, then the slots are active.
+        var graph = new GuitarGraph();
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Drive, Drive = 1 });
+        graph.BeginBlock();
+        Assert.Equal(GuitarStages.Drive, graph.CurrentStages);
         double error = 0;
         for (int i = 0; i < 24000; i++)
         {
@@ -223,11 +253,24 @@ public class GuitarTests
     }
 
     [Fact]
+    public void OldSingleEffectSettingsStillMapToTheChain()
+    {
+        // settings.json from the previous build has ChainVersion = 0 and only Effect set.
+        var legacy = new GuitarSettings { Enabled = true, Effect = GuitarEffect.Drive };
+        Assert.Equal(GuitarStages.Drive | GuitarStages.Cabinet, legacy.ActiveStages);
+        Assert.Equal(GuitarStages.None, (legacy with { Enabled = false }).ActiveStages);
+        Assert.Equal(GuitarStages.Reverb, (legacy with { Effect = GuitarEffect.Reverb }).ActiveStages);
+        // A saved chain must ignore the stale single-effect field.
+        var chain = new GuitarSettings { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Chorus, Effect = GuitarEffect.Reverb };
+        Assert.Equal(GuitarStages.Chorus, chain.ActiveStages);
+    }
+
+    [Fact]
     public void HighPassRemovesRumbleButKeepsTheGuitar()
     {
         var settings = new GuitarSettings
         {
-            Enabled = true, Effect = GuitarEffect.Clean, GateThresholdDb = -80, HighPassHz = 120
+            Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -80, HighPassHz = 120
         };
         // Run long enough for the filter and its smoothing to settle, then measure a 50 Hz rumble
         // and a 196 Hz note (low G on the guitar).
@@ -257,7 +300,7 @@ public class GuitarTests
     public void MuteAndEffectChangesAreObservableForTailFlush()
     {
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Delay });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Delay });
         int start = graph.MuteEpoch;
         graph.SetMuted(true);
         Assert.Equal(start + 1, graph.MuteEpoch);
@@ -272,8 +315,9 @@ public class GuitarTests
     {
         var settings = new GuitarSettings
         {
-            WindowSize = 777, PitchSemitones = 99, Mix = double.NaN, GateThresholdDb = -500,
-            DelayFeedback = 4, Effect = (GuitarEffect)42
+            ChainVersion = 5, Stages = (GuitarStages)0x7fff, WindowSize = 777, PitchSemitones = 99,
+            Mix = double.NaN, GateThresholdDb = -500, DelayFeedback = 4, CabinetHz = 100,
+            Effect = (GuitarEffect)42
         }.Validated();
         Assert.Equal(1024, settings.WindowSize);
         Assert.Equal(12, settings.PitchSemitones);
@@ -281,10 +325,17 @@ public class GuitarTests
         Assert.Equal(-80, settings.GateThresholdDb);
         Assert.Equal(.85, settings.DelayFeedback);
         Assert.Equal(GuitarEffect.Clean, settings.Effect);
+        Assert.Equal(1, settings.ChainVersion);
+        Assert.Equal(GuitarSettings.AllStages, settings.Stages);
+        Assert.Equal(1200, settings.CabinetHz);
         Assert.Equal(512, GuitarLatency.NormalizeWindow(1));
         Assert.Equal(2048, GuitarLatency.NormalizeWindow(4096));
-        Assert.Equal(21.333, GuitarLatency.Milliseconds(new() { Enabled = true, Effect = GuitarEffect.Pitch, WindowSize = 1024 }), 2);
-        Assert.Equal(0, GuitarLatency.Milliseconds(new() { Enabled = false, Effect = GuitarEffect.Pitch }));
+        Assert.Equal(21.333, GuitarLatency.Milliseconds(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch, PitchSemitones = 5, WindowSize = 1024 }), 2);
+        Assert.Equal(0, GuitarLatency.Milliseconds(new() { Enabled = false, ChainVersion = 1, Stages = GuitarStages.Pitch, PitchSemitones = 5 }));
+        // Pitch at 0 semitones is bypassed, so it must not advertise latency it does not add.
+        Assert.Equal(0, GuitarLatency.Milliseconds(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch, PitchSemitones = 0 }));
+        // Vibrato is the only zero-configuration latency; stacking it with pitch adds up.
+        Assert.Equal(29.333, GuitarLatency.Milliseconds(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch | GuitarStages.Vibrato, PitchSemitones = 7, WindowSize = 1024 }), 2);
     }
 
     [Fact]
@@ -292,12 +343,12 @@ public class GuitarTests
     {
         var graph = new GuitarGraph();
         int before = graph.EffectEpoch;
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Chorus, ChorusDepthMs = 3 });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Chorus, ChorusDepthMs = 3 });
         Assert.Equal(before + 1, graph.EffectEpoch);
         int afterSwitch = graph.EffectEpoch;
-        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Chorus, ChorusDepthMs = 8 });
+        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Chorus, ChorusDepthMs = 8 });
         Assert.Equal(afterSwitch, graph.EffectEpoch);
-        graph.Publish(new() { Enabled = false, Effect = GuitarEffect.Chorus });
+        graph.Publish(new() { Enabled = false, ChainVersion = 1, Stages = GuitarStages.Chorus });
         Assert.Equal(afterSwitch + 1, graph.EffectEpoch);
     }
 }
