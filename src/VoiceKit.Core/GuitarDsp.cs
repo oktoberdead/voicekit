@@ -248,7 +248,7 @@ internal sealed class GuitarModulation
     private readonly float[] _buffer = new float[MaxDelay];
     private int _position;
     private double _vibratoPhase, _chorusPhase;
-    private float _vibratoDepth = 25, _vibratoRate = 5, _chorusDepth = 4, _chorusRate = .8;
+    private float _vibratoDepth = 25f, _vibratoRate = 5f, _chorusDepth = 4f, _chorusRate = .8f;
 
     /// <summary>
     /// Delay modulation gives pitch factor 1 + D'. With depth in cents, the needed excursion is

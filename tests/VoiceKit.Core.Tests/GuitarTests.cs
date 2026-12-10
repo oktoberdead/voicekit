@@ -15,7 +15,7 @@ public class GuitarTests
         {
             float input = .25f * MathF.Sin(i * .02f);
             graph.Process(input, out float transmission, out _);
-            Assert.Equal(input, transmission, 4);
+            Assert.Equal(input, transmission, 4f);
         }
         Assert.Equal(0, GuitarLatency.AlgorithmSamples(new() { Enabled = true, Effect = GuitarEffect.Clean }));
     }
@@ -43,8 +43,8 @@ public class GuitarTests
             float input = i % 4093 == 0 ? float.NaN : 4 * MathF.Sin(i * .017f);
             graph.Process(input, out float transmission, out float monitor);
             Assert.True(float.IsFinite(transmission) && float.IsFinite(monitor));
-            Assert.InRange(transmission, -.991f, .991f);
-            Assert.InRange(monitor, -.991f, .991f);
+            Assert.InRange<float>(transmission, -.991f, .991f);
+            Assert.InRange<float>(monitor, -.991f, .991f);
         }
     }
 
