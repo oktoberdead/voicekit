@@ -83,8 +83,11 @@ def main() -> int:
         stages_used |= set(re.findall(r"\bGuitarStages\.(\w+)", path.read_text()))
     ok &= report("GuitarStages enum members", sorted(stages_used - STAGE_MEMBERS))
 
-    # Latency is reported from the processor; make sure the property still exists.
-    ok &= report("Latency property", [] if "CurrentLatency" in PROCESSOR_MEMBERS else ["CurrentLatency"])
+    # Reported state is read from the graph by the window; it must not go stale between blocks.
+    graph_body = type_body(DSP, "public sealed class GuitarGraph")
+    ok &= report("Graph exposes live state",
+                 [] if all(name in graph_body for name in ("CurrentStages", "LatencySamples", "BeginBlock")) else
+                 [name for name in ("CurrentStages", "LatencySamples", "BeginBlock") if name not in graph_body])
 
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

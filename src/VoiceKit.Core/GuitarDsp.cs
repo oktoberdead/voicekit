@@ -31,13 +31,9 @@ public sealed class GuitarProcessor
     private GuitarStages _active;
     private int _fade = FadeSamples;
     private float _inputGain = 1, _outputGain = 1, _previousDry;
-    private int _currentLatency;
 
     /// <summary>Slots the audio thread is running right now.</summary>
     public GuitarStages CurrentStages => _active;
-
-    /// <summary>Latency of the chain the audio thread is running (one window and/or the vibrato line).</summary>
-    public int CurrentLatency => _currentLatency;
 
     public float Process(float input, in GuitarSettings settings, float send = 1)
     {
@@ -56,7 +52,6 @@ public sealed class GuitarProcessor
             _fade = 0;
         }
         if (_fade < FadeSamples) _fade++;
-        _currentLatency = _active == GuitarStages.None ? 0 : GuitarLatency.AlgorithmSamples(settings);
 
         float signal = dry;
         for (int i = 0; i < Order.Length; i++)
@@ -101,7 +96,7 @@ public sealed class GuitarProcessor
         }
 
         // Align the reference with the chain's own latency so the switch fade does not comb.
-        float latency = LatencyDry(dry, _currentLatency);
+        float latency = LatencyDry(dry, _active == GuitarStages.None ? 0 : GuitarLatency.AlgorithmSamples(settings));
         float output = latency + (signal - latency) * (float)settings.Mix;
         if (_fade < FadeSamples) output = _previousDry + (output - _previousDry) * (_fade / (float)FadeSamples);
         _previousDry = latency;
@@ -503,6 +498,12 @@ internal sealed class GuitarInputFilter
     public float Process(float input, double highPassHz)
     {
         DspMath.Smooth(ref _cutoff, highPassHz, .01f);
+        if (_cutoff <= 20.5f)
+        {
+            // 20 Hz means "off": keep the state primed so enabling the filter does not click.
+            _previousInput = _previousOutput = input;
+            return input;
+        }
         // y[n] = a * (y[n-1] + x[n] - x[n-1]), a = 1 / (1 + 2*pi*fc/fs)
         float a = 1f / (1f + 2f * MathF.PI * _cutoff / SoundMixer.SampleRate);
         float output = a * (_previousOutput + input - _previousInput);
@@ -547,13 +548,13 @@ public sealed class GuitarGraph
     private float _processedLevel = 1, _cleanLevel, _muteGain = 1;
 
     public bool IsPanicked => Volatile.Read(ref _panic) != 0;
-    /// <summary>Slots the audio thread is currently running (after BeginBlock).</summary>
-    public GuitarStages CurrentStages => _processor.CurrentStages;
+    /// <summary>Slots the next block will run; valid immediately after BeginBlock.</summary>
+    public GuitarStages CurrentStages => _block.RunningStages;
     /// <summary>Increments when the slot set changes so the host can drop the previous slots' tails.</summary>
     public int EffectEpoch => Volatile.Read(ref _effectEpoch);
 
-    /// <summary>Latency of the slots the audio thread is actually running.</summary>
-    public int LatencySamples => _processor.CurrentLatency;
+    /// <summary>Latency of the slots the next block will run.</summary>
+    public int LatencySamples => GuitarLatency.AlgorithmSamples(_block);
     public void Publish(GuitarSettings settings)
     {
         var valid = settings.Validated();

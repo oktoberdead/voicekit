@@ -97,7 +97,10 @@ public class GuitarTests
     {
         foreach (int size in new[] { 512, 1024, 2048 })
         {
-            var settings = new GuitarSettings { Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch, WindowSize = size };
+            var settings = new GuitarSettings
+            {
+                Enabled = true, ChainVersion = 1, Stages = GuitarStages.Pitch, PitchSemitones = 5, WindowSize = size
+            };
             Assert.Equal(size, GuitarLatency.AlgorithmSamples(settings));
             Assert.InRange(GuitarLatency.Milliseconds(settings), 10.6, 42.7);
         }
@@ -150,13 +153,15 @@ public class GuitarTests
         float quiet = 1;
         for (int i = 0; i < 24000; i++) graph.Process(.0005f * MathF.Sin(i * .1f), out quiet, out _);
         Assert.InRange(Math.Abs(quiet), 0, .001);
-        float loud = 0;
-        // The gate needs time to open; check a settled sample, not the first one after the level jump.
-        for (int i = 0; i < 24000; i++) graph.Process(.4f * MathF.Sin(i * .1f), out loud, out _);
-        Assert.True(Math.Abs(loud) > .1f, $"gate should be open, got {loud}");
-        float late = 0;
-        for (int i = 0; i < 2400; i++) graph.Process(.4f * MathF.Sin(i * .1f), out late, out _);
-        Assert.True(Math.Abs(late) > .1f);
+        // The gate needs time to open; measure the loudest sample over a settled window instead of
+        // whatever phase the final write happened to land on.
+        float peak = 0;
+        for (int i = 0; i < 24000; i++)
+        {
+            graph.Process(.4f * MathF.Sin(i * .1f), out float loud, out _);
+            if (i > 12000) peak = Math.Max(peak, Math.Abs(loud));
+        }
+        Assert.True(peak > .1f, $"gate should be open, peak {peak}");
     }
 
     [Fact]
@@ -184,7 +189,8 @@ public class GuitarTests
             var processor = new GuitarProcessor();
             var settings = new GuitarSettings
             {
-                Enabled = true, ChainVersion = 1, Stages = stages, GateThresholdDb = -80, Mix = 1,
+                // Gate -80 = off and high-pass 20 Hz = off, otherwise even an empty chain colours the signal.
+                Enabled = true, ChainVersion = 1, Stages = stages, GateThresholdDb = -80, HighPassHz = 20, Mix = 1,
                 DelayMs = 60, DelayFeedback = .5, DelayMix = 1, ReverbSize = .8, ReverbMix = 1,
                 PitchSemitones = 12, WindowSize = 512, Drive = 1, DriveMix = 1, CabinetHz = 2000,
                 VibratoDepthCents = 100, ChorusDepthMs = 6, ChorusMix = 1, TremoloDepth = 1
@@ -281,6 +287,11 @@ public class GuitarTests
         graph.BeginBlock();
         Assert.Equal(GuitarSettings.AllStages, graph.CurrentStages);
         Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, graph.LatencySamples);
+        // Reported state must be available right after BeginBlock, not only after the first Process call.
+        var fresh = new GuitarGraph();
+        fresh.Publish(settings);
+        fresh.BeginBlock();
+        Assert.Equal(GuitarSettings.AllStages, fresh.CurrentStages);
     }
 
     [Fact]

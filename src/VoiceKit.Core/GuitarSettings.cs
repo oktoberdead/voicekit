@@ -82,6 +82,9 @@ public sealed record GuitarSettings
     /// <summary>Pitch is bypassed at 0 st instead of paying for a window that shifts nothing.</summary>
     public bool PitchActive => (ActiveStages & GuitarStages.Pitch) != 0 && Math.Abs(PitchSemitones) >= .05;
 
+    /// <summary>Slots that will actually process audio: active slots minus the bypassed pitch stage.</summary>
+    public GuitarStages RunningStages => PitchActive ? ActiveStages : ActiveStages & ~GuitarStages.Pitch;
+
     public static GuitarStages LegacyStage(GuitarEffect effect) => effect switch
     {
         GuitarEffect.Pitch => GuitarStages.Pitch,
