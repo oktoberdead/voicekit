@@ -12,14 +12,15 @@ public sealed class GuitarProcessor
     // Fixed pedalboard order. Dirt before modulation, time effects last; this is what players expect.
     private static readonly (GuitarStages Stage, int Order)[] Order =
     [
-        (GuitarStages.Pitch, 0), (GuitarStages.Drive, 1), (GuitarStages.Cabinet, 2),
-        (GuitarStages.Vibrato, 3), (GuitarStages.Chorus, 4), (GuitarStages.Tremolo, 5),
-        (GuitarStages.Delay, 6), (GuitarStages.Reverb, 7)
+        (GuitarStages.Pitch, 0), (GuitarStages.Boost, 1), (GuitarStages.Drive, 2), (GuitarStages.Cabinet, 3),
+        (GuitarStages.Vibrato, 4), (GuitarStages.Chorus, 5), (GuitarStages.Tremolo, 6),
+        (GuitarStages.Delay, 7), (GuitarStages.Reverb, 8)
     ];
     private readonly GuitarPitchShifter _pitch = new();
     private readonly GuitarModulation _modulation = new();
     private readonly GuitarTremolo _tremolo = new();
     private readonly GuitarDrive _drive = new();
+    private readonly GuitarBoost _boost = new();
     private readonly GuitarCabinet _cabinet = new();
     private readonly GuitarDelay _delay = new();
     private readonly GuitarReverb _reverb = new();
@@ -66,6 +67,11 @@ public sealed class GuitarProcessor
             {
                 case GuitarStages.Pitch:
                     signal = _pitch.Process(signal, settings.PitchSemitones, settings.WindowSize);
+                    break;
+                case GuitarStages.Boost:
+                    // Low-gain first stage: it pushes the next stage into saturation instead of
+                    // saturating by itself, so "boost + low drive" sounds different from "high drive".
+                    signal = _boost.Process(signal, settings.Boost, settings.BoostLevel);
                     break;
                 case GuitarStages.Drive:
                     signal = DspMath.Lerp(signal, _drive.Process(signal, settings.Drive), (float)settings.DriveMix);
@@ -318,6 +324,24 @@ internal sealed class GuitarTremolo
         double modulation = .5 - .5 * Math.Sin(2 * Math.PI * _phase);
         _phase = (_phase + _rate / SoundMixer.SampleRate) % 1;
         return input * (1 - _depth * (float)modulation);
+    }
+}
+
+/// <summary>
+/// Clean boost in front of the drive stage. Soft, symmetric and level-trimmed, so the following stage
+/// is what saturates: this is the two-pedal stack (transparent boost into overdrive).
+/// </summary>
+internal sealed class GuitarBoost
+{
+    private float _amount, _level = .8f;
+
+    public float Process(float input, double boost, double level)
+    {
+        DspMath.Smooth(ref _amount, boost, .002f);
+        DspMath.Smooth(ref _level, level, .002f);
+        float gain = 1f + _amount * 7f;             // up to +18 dB into the next stage
+        float shaped = MathF.Tanh(input * gain / 1.5f) * 1.5f; // gentle knee, still mostly clean
+        return DspMath.Protect(shaped * _level);
     }
 }
 

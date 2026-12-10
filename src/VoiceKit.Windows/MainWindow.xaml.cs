@@ -188,6 +188,7 @@ public partial class MainWindow : Window
         try
         {
             StagePitch.IsChecked = (g.ActiveStages & GuitarStages.Pitch) != 0;
+            StageBoost.IsChecked = (g.ActiveStages & GuitarStages.Boost) != 0;
             StageDrive.IsChecked = (g.ActiveStages & GuitarStages.Drive) != 0;
             StageCabinet.IsChecked = (g.ActiveStages & GuitarStages.Cabinet) != 0;
             StageVibrato.IsChecked = (g.ActiveStages & GuitarStages.Vibrato) != 0;
@@ -207,6 +208,8 @@ public partial class MainWindow : Window
             GuitarTremoloRate.Value = g.TremoloRateHz;
             GuitarDrive.Value = g.Drive;
             GuitarDriveMix.Value = g.DriveMix;
+            GuitarBoostAmount.Value = g.Boost;
+            GuitarBoostLevel.Value = g.BoostLevel;
             GuitarCabinet.Value = g.CabinetHz;
             GuitarDelayMs.Value = g.DelayMs;
             GuitarDelayFb.Value = g.DelayFeedback;
@@ -228,6 +231,7 @@ public partial class MainWindow : Window
     {
         var stages = GuitarStages.None;
         if (StagePitch.IsChecked == true) stages |= GuitarStages.Pitch;
+        if (StageBoost.IsChecked == true) stages |= GuitarStages.Boost;
         if (StageDrive.IsChecked == true) stages |= GuitarStages.Drive;
         if (StageCabinet.IsChecked == true) stages |= GuitarStages.Cabinet;
         if (StageVibrato.IsChecked == true) stages |= GuitarStages.Vibrato;
@@ -251,7 +255,7 @@ public partial class MainWindow : Window
         GuitarLatencyLabel.Text = $"Задержка цепочки: {ms:F1} мс" + (pitchCounts ? $" · окно {window}" : "");
         GuitarEffectNote.Text = stages == GuitarStages.None
             ? "Все слоты выключены — пассивный проход (0 мс)."
-            : "Порядок фиксирован: pitch → drive → cabinet → vibrato → chorus → tremolo → delay → reverb. Delay и Reverb добавляются поверх сухого сигнала, остальные включены в основную цепь.";
+            : "Порядок фиксирован: pitch → boost → drive → cabinet → vibrato → chorus → tremolo → delay → reverb. Delay и Reverb добавляются поверх сухого сигнала, остальные включены в основную цепь.";
     }
     private void GuitarEffectChanged(object sender, SelectionChangedEventArgs e) { if (!_guitarUi) GuitarChanged(); }
     private void GuitarToggleChanged(object sender, RoutedEventArgs e) { if (!_guitarUi) GuitarChanged(); }
@@ -270,6 +274,7 @@ public partial class MainWindow : Window
             ChorusDepthMs = GuitarChorusDepth.Value, ChorusRateHz = GuitarChorusRate.Value, ChorusMix = GuitarChorusMix.Value,
             TremoloDepth = GuitarTremoloDepth.Value, TremoloRateHz = GuitarTremoloRate.Value,
             Drive = GuitarDrive.Value, DriveMix = GuitarDriveMix.Value, CabinetHz = GuitarCabinet.Value,
+            Boost = GuitarBoostAmount.Value, BoostLevel = GuitarBoostLevel.Value,
             DelayMs = GuitarDelayMs.Value, DelayFeedback = GuitarDelayFb.Value, DelayMix = GuitarDelayMix.Value,
             ReverbSize = GuitarReverbSize.Value, ReverbMix = GuitarReverbMix.Value,
             GateThresholdDb = GuitarGate.Value, InputGain = GuitarInput.Value, OutputGain = GuitarOutput.Value,

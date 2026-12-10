@@ -5,22 +5,24 @@ public enum GuitarEffect { Clean, Pitch, Vibrato, Chorus, Tremolo, Drive, Delay,
 
 /// <summary>
 /// Insert slots for the guitar chain. Effects are always applied in the fixed pedalboard order
-/// <c>Pitch → Drive → Cabinet → Vibrato → Chorus → Tremolo → Delay → Reverb</c>: dirt before modulation,
-/// time effects last. Only Pitch (one STFT window) and Vibrato (8 ms delay line) add latency; the rest are
-/// zero-latency, so enabling more of them does not make playing feel slower.
+/// <c>Pitch → Boost → Drive → Cabinet → Vibrato → Chorus → Tremolo → Delay → Reverb</c>: dirt before
+/// modulation, time effects last. Only Pitch (one STFT window) and Vibrato (8 ms delay line) add latency;
+/// the rest are zero-latency, so enabling more of them does not make playing feel slower.
 /// </summary>
 [Flags]
 public enum GuitarStages
 {
     None = 0,
     Pitch = 1,
-    Drive = 2,
-    Cabinet = 4,
-    Vibrato = 8,
-    Chorus = 16,
-    Tremolo = 32,
-    Delay = 64,
-    Reverb = 128
+    /// <summary>Clean gain stage in front of Drive: turning Drive down and Boost up is the classic stack.</summary>
+    Boost = 2,
+    Drive = 4,
+    Cabinet = 8,
+    Vibrato = 16,
+    Chorus = 32,
+    Tremolo = 64,
+    Delay = 128,
+    Reverb = 256
 }
 
 /// <summary>
@@ -49,6 +51,10 @@ public sealed record GuitarSettings
     public double TremoloDepth { get; init; } = .6;
     public double Drive { get; init; } = .55;
     public double DriveMix { get; init; } = 1;
+    /// <summary>Drive amount of the low-gain first stage, 0..1; it feeds Drive and Cabinet.</summary>
+    public double Boost { get; init; } = .45;
+    /// <summary>Output trim of the boost stage; the drive amount is what shapes the tone.</summary>
+    public double BoostLevel { get; init; } = .8;
     /// <summary>Cabinet low-pass corner. Lower = darker and less fizzy.</summary>
     public double CabinetHz { get; init; } = 3800;
     public double DelayMs { get; init; } = 340;
@@ -102,6 +108,8 @@ public sealed record GuitarSettings
         TremoloDepth = Safe(TremoloDepth, 0, 1, .6),
         Drive = Safe(Drive, 0, 1, .55),
         DriveMix = Safe(DriveMix, 0, 1, 1),
+        Boost = Safe(Boost, 0, 1, .45),
+        BoostLevel = Safe(BoostLevel, 0, 1, .8),
         CabinetHz = Safe(CabinetHz, 1200, 9000, 3800),
         DelayMs = Safe(DelayMs, 20, 1200, 340),
         DelayFeedback = Safe(DelayFeedback, 0, .85, .28),
@@ -115,8 +123,9 @@ public sealed record GuitarSettings
         Effect = Enum.IsDefined(Effect) ? Effect : GuitarEffect.Clean
     };
 
-    public const GuitarStages AllStages = GuitarStages.Pitch | GuitarStages.Drive | GuitarStages.Cabinet |
-        GuitarStages.Vibrato | GuitarStages.Chorus | GuitarStages.Tremolo | GuitarStages.Delay | GuitarStages.Reverb;
+    public const GuitarStages AllStages = GuitarStages.Pitch | GuitarStages.Boost | GuitarStages.Drive |
+        GuitarStages.Cabinet | GuitarStages.Vibrato | GuitarStages.Chorus | GuitarStages.Tremolo |
+        GuitarStages.Delay | GuitarStages.Reverb;
 
     private static double Safe(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;

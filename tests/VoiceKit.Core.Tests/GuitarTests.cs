@@ -201,7 +201,7 @@ public class GuitarTests
         Assert.True(Difference(GuitarStages.None) < 1, "an empty chain must be transparent");
         foreach (var stages in new[]
                  {
-                     GuitarStages.Pitch, GuitarStages.Drive, GuitarStages.Cabinet, GuitarStages.Vibrato,
+                     GuitarStages.Pitch, GuitarStages.Boost, GuitarStages.Drive, GuitarStages.Cabinet, GuitarStages.Vibrato,
                      GuitarStages.Chorus, GuitarStages.Tremolo, GuitarStages.Delay, GuitarStages.Reverb,
                      GuitarStages.All
                  })
@@ -209,6 +209,55 @@ public class GuitarTests
             double difference = Difference(stages);
             Assert.True(difference > 10, $"{stages} produced no audible change ({difference:F2})");
         }
+    }
+
+    [Fact]
+    public void BoostBeforeDriveStacksDifferentlyThanDriveAlone()
+    {
+        // The point of a separate boost is that it changes the character, not just the volume:
+        // the same drive amount fed by a hotter input must saturate more.
+        static float[] Render(GuitarStages stages, double boost)
+        {
+            var processor = new GuitarProcessor();
+            var settings = new GuitarSettings
+            {
+                Enabled = true, ChainVersion = 1, Stages = stages, GateThresholdDb = -80,
+                Drive = .4, DriveMix = 1, Boost = boost, BoostLevel = .8
+            };
+            var output = new float[24000];
+            for (int i = 0; i < output.Length; i++)
+                output[i] = processor.Process(.2f * MathF.Sin(2 * MathF.PI * 196 * i / SoundMixer.SampleRate), settings);
+            return output;
+        }
+        static double Distortion(float[] x)
+        {
+            // Remove the fundamental (196 Hz) by least squares and compare the residual to the signal.
+            // Clipping spreads energy into harmonics, so the residual grows with saturation.
+            double sin = 0, cos = 0, sinSin = 0, cosCos = 0, sinCos = 0;
+            int start = 9600, count = x.Length - start;
+            for (int i = start; i < x.Length; i++)
+            {
+                double t = 2 * Math.PI * 196 * i / SoundMixer.SampleRate;
+                double s1 = Math.Sin(t), c1 = Math.Cos(t);
+                sin += x[i] * s1; cos += x[i] * c1;
+                sinSin += s1 * s1; cosCos += c1 * c1; sinCos += s1 * c1;
+            }
+            double det = sinSin * cosCos - sinCos * sinCos;
+            if (Math.Abs(det) < 1e-9) return 0;
+            double a = (sin * cosCos - cos * sinCos) / det, b = (cos * sinSin - sin * sinCos) / det;
+            double residual = 0, total = 0;
+            for (int i = start; i < x.Length; i++)
+            {
+                double t = 2 * Math.PI * 196 * i / SoundMixer.SampleRate;
+                double fundamental = a * Math.Sin(t) + b * Math.Cos(t);
+                residual += (x[i] - fundamental) * (x[i] - fundamental);
+                total += x[i] * x[i];
+            }
+            return total > 1e-12 ? residual / total : 0;
+        }
+        double driveOnly = Distortion(Render(GuitarStages.Drive, 0));
+        double stacked = Distortion(Render(GuitarStages.Boost | GuitarStages.Drive, .9));
+        Assert.True(stacked > driveOnly * 1.15, $"boost should add saturation ({driveOnly:F4} -> {stacked:F4})");
     }
 
     [Fact]

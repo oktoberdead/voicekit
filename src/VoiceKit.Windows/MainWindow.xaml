@@ -68,18 +68,19 @@
     </StackPanel></GroupBox>
     <GroupBox Header="Цепочка · порядок фиксирован, как на педалборде"><StackPanel>
      <TextBlock x:Name="GuitarChainLabel" FontFamily="Consolas" Foreground="#6EE7B7" Text="активных слотов: 0"/>
-     <TextBlock Foreground="#CDD9E5" Text="Эффекты идут всегда в этом порядке: pitch → drive → cabinet → vibrato → chorus → tremolo → delay → reverb. Задержку добавляют только pitch (окно) и vibrato (8 мс); остальные бесплатны по времени. Master-смешение ниже позволяет сравнить всю цепочку с чистым звуком."/>
+     <TextBlock Foreground="#CDD9E5" Text="Эффекты идут всегда в этом порядке: pitch → boost → drive → cabinet → vibrato → chorus → tremolo → delay → reverb. Задержку добавляют только pitch (окно) и vibrato (8 мс); остальные бесплатны по времени. Master-смешение ниже позволяет сравнить всю цепочку с чистым звуком."/>
      <DockPanel><TextBlock Text="Смешение всей цепочки"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarMix, Path=Value, StringFormat=F2}"/></DockPanel>
      <Slider x:Name="GuitarMix" Minimum="0" Maximum="1" Value="1"/>
      <WrapPanel>
       <CheckBox x:Name="StagePitch" Content="1 · Pitch" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageDrive" Content="2 · Drive" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageCabinet" Content="3 · Cabinet" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageVibrato" Content="4 · Vibrato" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageChorus" Content="5 · Chorus" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageTremolo" Content="6 · Tremolo" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageDelay" Content="7 · Delay" Click="GuitarToggleChanged"/>
-      <CheckBox x:Name="StageReverb" Content="8 · Reverb" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageBoost" Content="2 · Boost" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageDrive" Content="3 · Drive" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageCabinet" Content="4 · Cabinet" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageVibrato" Content="5 · Vibrato" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageChorus" Content="6 · Chorus" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageTremolo" Content="7 · Tremolo" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageDelay" Content="8 · Delay" Click="GuitarToggleChanged"/>
+      <CheckBox x:Name="StageReverb" Content="9 · Reverb" Click="GuitarToggleChanged"/>
      </WrapPanel>
      <TextBlock x:Name="GuitarEffectNote" Foreground="#CDD9E5" Text="Все слоты выключены — пассивный проход (0 мс)."/>
     </StackPanel></GroupBox>
@@ -93,6 +94,13 @@
       <ComboBoxItem Content="2048 · чище низкие ноты"/>
      </ComboBox>
      <TextBlock Foreground="#CDD9E5" Text="Окно 512 → ~10,7 мс, 1024 → ~21,3 мс, 2048 → ~42,7 мс. При 0 полутонов слот отключается сам и задержки не даёт. Меньше окно — быстрее отклик, но больше «фазности» на аккордах. Это не автотюн."/>
+    </StackPanel></GroupBox>
+    <GroupBox Header="Boost · чистый бустер перед перегрузом"><StackPanel>
+     <DockPanel><TextBlock Text="Буст"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarBoostAmount, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarBoostAmount" Minimum="0" Maximum="1" Value="0.45"/>
+     <DockPanel><TextBlock Text="Уровень бустера"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarBoostLevel, Path=Value, StringFormat=F2}"/></DockPanel>
+     <Slider x:Name="GuitarBoostLevel" Minimum="0" Maximum="1" Value="0.8"/>
+     <TextBlock Foreground="#CDD9E5" Text="Прозрачный гейн до перегруза: поднимает вход следующей ступени, а не искажает сам. Классический стек — Drive 0,35–0,5 + Boost 0,7–0,9: плотнее и «злее», чем просто большой Drive. Уровень бустера компенсирует громкость."/>
     </StackPanel></GroupBox>
     <GroupBox Header="Drive · перегруз"><StackPanel>
      <DockPanel><TextBlock Text="Драйв"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarDrive, Path=Value, StringFormat=F2}"/></DockPanel>
