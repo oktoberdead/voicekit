@@ -126,6 +126,18 @@ def vibrato_delay(cents, rate_hz, base=384):
     return base, min(max(excursion, 0), base - 32)
 
 
+def highpass(signal, cutoff_hz):
+    """One-pole low cut, the same recurrence as GuitarInputFilter."""
+    a = 1.0 / (1.0 + 2.0 * math.pi * cutoff_hz / RATE)
+    previous_input = previous_output = 0.0
+    result = []
+    for x in signal:
+        previous_output = a * (previous_output + x - previous_input)
+        previous_input = x
+        result.append(previous_output)
+    return result
+
+
 def gate_curve(signal, threshold_db):
     threshold = 10 ** (threshold_db / 20)
     level = gain = 0.0
@@ -191,6 +203,14 @@ def main():
     loud = gate_curve([.4 * math.sin(i * .1) for i in range(24000)], -50)
     ok &= check(f"gate closes on -66 dBFS input (tail {abs(quiet[-1]):.6f})", abs(quiet[-1]) < .001)
     ok &= check(f"gate opens on -8 dBFS input (tail {abs(loud[-1]):.3f})", abs(loud[-1]) > .1)
+
+    for hz, limit in ((50, .25), (196, .40)):
+        source = [.3 * math.sin(2 * math.pi * hz * i / RATE) for i in range(2 * RATE)]
+        filtered = highpass(source, 120)
+        energy = sum(v * v for v in filtered[RATE:])
+        reference = RATE * .3 * .3 * .5
+        ok &= check(f"high-pass 120 Hz: {hz} Hz keeps {energy / reference:.0%} (limit {limit:.0%})",
+                    energy < reference * .25 if hz == 50 else energy > reference * .40)
 
     tremolo_peak = 0.0
     phase = 0.0

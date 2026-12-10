@@ -30,6 +30,8 @@ public sealed record GuitarSettings
     /// <summary>-80 dB disables the gate; anything above closes on quiet input.</summary>
     public double GateThresholdDb { get; init; } = -70;
     public double InputGain { get; init; } = 1;
+    /// <summary>Low-cut before the chain. 20 Hz is effectively off; 80-160 Hz removes boom/rumble.</summary>
+    public double HighPassHz { get; init; } = 20;
     public double OutputGain { get; init; } = 1;
     public bool MonitorProcessed { get; init; } = true;
     /// <summary>Second, undelayed copy in headphones. Off by default: two copies of a guitar flam audibly.</summary>
@@ -52,6 +54,7 @@ public sealed record GuitarSettings
         ReverbSize = Safe(ReverbSize, 0, .9, .55),
         GateThresholdDb = Safe(GateThresholdDb, -80, -30, -70),
         InputGain = Safe(InputGain, 0, 8, 1),
+        HighPassHz = Safe(HighPassHz, 20, 400, 20),
         OutputGain = Safe(OutputGain, 0, 2, 1),
         Effect = Enum.IsDefined(Effect) ? Effect : GuitarEffect.Clean
     };

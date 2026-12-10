@@ -125,11 +125,14 @@ public class GuitarTests
     [Fact]
     public void VibratoDelayExcursionMatchesRequestedCents()
     {
-        foreach (double cents in new[] { 25.0, 100.0, 400.0 })
-        {
-            double excursion = (Math.Pow(2, cents / 1200.0) - 1) * SoundMixer.SampleRate / (2 * Math.PI * 5);
-            Assert.InRange(excursion, 0, GuitarLatency.VibratoDelaySamples - 32);
-        }
+        static double Excursion(double cents, double rateHz) =>
+            (Math.Pow(2, cents / 1200.0) - 1) * SoundMixer.SampleRate / (2 * Math.PI * rateHz);
+        // The DSP clamps the excursion so the delay stays positive; the test asserts the same bound.
+        // 400 cents at 5 Hz needs ~397 samples, above the 352 limit, so the top of the UI range is
+        // deliberately compressed rather than letting the delay line wrap.
+        Assert.InRange(Excursion(25, 5), 0, GuitarLatency.VibratoDelaySamples - 32);
+        Assert.InRange(Excursion(100, 5), 0, GuitarLatency.VibratoDelaySamples - 32);
+        Assert.True(Excursion(400, 5) > GuitarLatency.VibratoDelaySamples - 32);
         Assert.Equal(384, GuitarLatency.VibratoDelaySamples);
         Assert.Equal(8, GuitarLatency.VibratoDelaySamples * 1000.0 / SoundMixer.SampleRate, 3);
     }
@@ -161,6 +164,48 @@ public class GuitarTests
         Assert.Equal(420, restored.Guitar.DelayMs);
         Assert.True(restored.Guitar.MonitorClean);
         Assert.True(restored.Audio.Effects.Enabled); // voice defaults untouched by guitar mode
+    }
+
+    [Fact]
+    public void HighPassRemovesRumbleButKeepsTheGuitar()
+    {
+        var processor = new GuitarProcessor();
+        var settings = new GuitarSettings
+        {
+            Enabled = true, Effect = GuitarEffect.Clean, GateThresholdDb = -80, HighPassHz = 120
+        };
+        // Run long enough for the filter and its smoothing to settle, then measure a 50 Hz rumble
+        // and a 196 Hz note (low G on the guitar).
+        double energy(double hz)
+        {
+            var stage = new GuitarProcessor();
+            double sum = 0;
+            for (int i = 0; i < 96000; i++)
+            {
+                float y = stage.Process((float)(.3 * Math.Sin(2 * Math.PI * hz * i / SoundMixer.SampleRate)), settings);
+                if (i > 48000) sum += y * y;
+            }
+            return sum;
+        }
+        double rumble = energy(50), note = energy(196);
+        double reference = 96000 * .3 * .3 * .5;
+        // One-pole at 120 Hz leaves ~64% of a 196 Hz sine but only ~15% of a 50 Hz rumble.
+        Assert.True(rumble < reference * .25, $"50 Hz should be attenuated, energy {rumble}");
+        Assert.True(note > reference * .40, $"196 Hz should pass, energy {note}");
+    }
+
+    [Fact]
+    public void MuteAndEffectChangesAreObservableForTailFlush()
+    {
+        var graph = new GuitarGraph();
+        graph.Publish(new() { Enabled = true, Effect = GuitarEffect.Delay });
+        int start = graph.MuteEpoch;
+        graph.SetMuted(true);
+        Assert.Equal(start + 1, graph.MuteEpoch);
+        graph.SetMuted(true); // idempotent, no spurious tail flush
+        Assert.Equal(start + 1, graph.MuteEpoch);
+        graph.SetMuted(false);
+        Assert.Equal(start + 2, graph.MuteEpoch);
     }
 
     [Fact]

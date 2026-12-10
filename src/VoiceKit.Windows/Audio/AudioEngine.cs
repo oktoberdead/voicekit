@@ -24,7 +24,7 @@ public sealed class AudioEngine : IDisposable
     private AdaptiveReader? _captureReader, _monitorReader;
     private int _captureRate;
     private bool _floating, _guitar;
-    private int _tailFrames, _tailEpoch;
+    private int _tailFrames, _tailEpoch, _muteEpoch;
     private float _guitarMonitor = .6f;
     // About 0.35 s at 48 kHz: mutes leftovers of the previous effect while the player is silent.
     private const int TailSamples = SoundMixer.SampleRate * 35 / 100;
@@ -165,6 +165,9 @@ public sealed class AudioEngine : IDisposable
                 // A new effect starts from silence only while the guitar itself is quiet; see TailSamples.
                 int epoch = owner.Guitar.EffectEpoch;
                 if (epoch != owner._tailEpoch) { owner._tailEpoch = epoch; owner._tailFrames = 0; }
+                // Mute must kill what is already inside the delay line, not just stop feeding it.
+                int mute = owner.Guitar.MuteEpoch;
+                if (mute != owner._muteEpoch) { owner._muteEpoch = mute; owner._tailFrames = 0; }
                 bool purge = owner._tailFrames < TailSamples;
                 int frames = 0;
                 for (int i = offset; i + 1 < end; i += 2, frames++)

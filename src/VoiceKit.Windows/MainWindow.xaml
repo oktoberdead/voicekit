@@ -62,6 +62,7 @@
     <GroupBox Header="Включение · требует перезапуска аудио"><StackPanel>
      <CheckBox x:Name="GuitarEnabled" Content="Гитарный режим (вместо голосовой цепочки)" Click="GuitarToggleChanged"/>
      <TextBlock x:Name="GuitarLatencyLabel" FontFamily="Consolas" Text="Собственная задержка эффекта: 0 мс"/>
+     <TextBlock x:Name="GuitarMeter" FontFamily="Consolas" Foreground="{StaticResource Accent}" Text="Вход — · выход — · движок не запущен"/>
      <TextBlock Foreground="#CDD9E5" Text="Переключение режима применяется после «Остановить аудио» → «Запустить аудио». Голосовые пресеты и настройки сохраняются, меняется только активная цепочка."/>
      <TextBlock Foreground="#FFE0A6" Text="Полная задержка = драйвер телефона + очередь захвата + этот эффект + очередь CABLE + приложение. Для игры на слух минимизируй буфер, закрой лишние приложения и проверь «Underrun / resync» на вкладке «Диагностика»."/>
     </StackPanel></GroupBox>
@@ -120,6 +121,9 @@
     <GroupBox Header="Шумовой гейт и усиление"><StackPanel>
      <DockPanel><TextBlock Text="Порог гейта, dBFS (−80 = выключен)"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarGate, Path=Value, StringFormat=F0}"/></DockPanel>
      <Slider x:Name="GuitarGate" Minimum="-80" Maximum="-30"/>
+     <DockPanel><TextBlock Text="Обрезка низов, Гц (20 = выключено)"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarHighPass, Path=Value, StringFormat=F0}"/></DockPanel>
+     <Slider x:Name="GuitarHighPass" Minimum="20" Maximum="400"/>
+     <TextBlock Foreground="#CDD9E5" Text="Первый порядок, без задержки. Если у капсюля гул и шум от стола — начни с 80–120 Гц; для акустики не поднимай выше ~150 Гц, иначе пропадёт тело инструмента."/>
      <DockPanel><TextBlock Text="Усиление входа"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarInput, Path=Value, StringFormat=F2}"/></DockPanel>
      <Slider x:Name="GuitarInput" Minimum="0" Maximum="8"/>
      <DockPanel><TextBlock Text="Усиление выхода"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarOutput, Path=Value, StringFormat=F2}"/></DockPanel>

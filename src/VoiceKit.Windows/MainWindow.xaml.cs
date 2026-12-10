@@ -210,6 +210,7 @@ public partial class MainWindow : Window
             GuitarReverbSize.Value = g.ReverbSize;
             GuitarGate.Value = g.GateThresholdDb;
             GuitarInput.Value = g.InputGain;
+            GuitarHighPass.Value = g.HighPassHz;
             GuitarOutput.Value = g.OutputGain;
             GuitarEnabled.IsChecked = g.Enabled;
             GuitarMonitorProcessed.IsChecked = g.MonitorProcessed;
@@ -233,6 +234,8 @@ public partial class MainWindow : Window
         GuitarEffectNote.Text = effect switch
         {
             GuitarEffect.Clean => "Clean — пассивный проход без эффектов (0 мс). Гейт и усиление остаются.",
+            GuitarEffect.Pitch when Math.Abs(GuitarPitch.Value) < .05 =>
+                $"Одна STFT-ступень, задержка {ms:F1} мс. Сейчас 0 полутонов — звук не меняется; сдвинь слайдер.",
             GuitarEffect.Pitch => $"Одна STFT-ступень, фиксированная задержка {ms:F1} мс. Не автотюн.",
             GuitarEffect.Vibrato => $"Фиксированная задержка линии задержки {ms:F1} мс, дальше без добавлений.",
             GuitarEffect.Drive => "Мягкое ограничение с запасом по уровню; не эмуляция усилителя.",
@@ -259,6 +262,7 @@ public partial class MainWindow : Window
             DelayMs = GuitarDelayMs.Value, DelayFeedback = GuitarDelayFb.Value,
             ReverbSize = GuitarReverbSize.Value,
             GateThresholdDb = GuitarGate.Value, InputGain = GuitarInput.Value, OutputGain = GuitarOutput.Value,
+            HighPassHz = GuitarHighPass.Value,
             MonitorProcessed = GuitarMonitorProcessed.IsChecked == true,
             MonitorClean = GuitarMonitorClean.IsChecked == true
         }.Validated();
@@ -408,6 +412,12 @@ public partial class MainWindow : Window
         var d = _engine.Diagnostics;
         static string Db(float value) => value < .00001f ? "−∞" : (20 * Math.Log10(value)).ToString("F1");
         MeterLabel.Text = $"IN {Db(d.InputPeak),6} dBFS    OUT {Db(d.OutputPeak),6} dBFS" + (_engine.Graph.IsPanicked || _engine.Guitar.IsPanicked ? "    [PANIC]" : "");
+        GuitarMeter.Text = _engine.IsGuitar
+            ? $"Вход {Db(d.InputPeak)} dBFS · выход {Db(d.OutputPeak)} dBFS · {_engine.Guitar.LatencySamples * 1000.0 / SoundMixer.SampleRate:F1} мс эффекта"
+            : "Вход — · выход — · голосовой режим";
+        GuitarMeter.Foreground = _engine.IsGuitar && (d.InputPeak < .003f || d.OutputPeak < .003f)
+            ? System.Windows.Media.Brushes.Orange
+            : System.Windows.Media.Brushes.LightGreen;
         string chain = _engine.IsGuitar
             ? $"Гитарная цепочка:      {_engine.Guitar.LatencySamples * 1000.0 / SoundMixer.SampleRate:F1} мс собственной задержки\n"
             : "";
@@ -699,7 +709,7 @@ public partial class MainWindow : Window
         {
             _shutdownComplete = true;
             // Even with no active server, leave the current Closing event before calling Close again.
-            Dispatcher.BeginInvoke(new Action(Close), DispatcherPriority.Normal);
+            _ = Dispatcher.BeginInvoke(new Action(Close), DispatcherPriority.Normal);
         }
     }
     private void OpenSettingsFolder(object sender, RoutedEventArgs e)

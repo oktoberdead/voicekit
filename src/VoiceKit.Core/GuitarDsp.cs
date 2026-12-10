@@ -16,6 +16,7 @@ public sealed class GuitarProcessor
     private readonly GuitarDelay _delay = new();
     private readonly GuitarReverb _reverb = new();
     private readonly GuitarGate _gate = new();
+    private readonly GuitarInputFilter _filter = new();
     private readonly float[] _align = new float[GuitarPitchShifter.MaxSize + 1];
     private int _alignPosition;
     private GuitarEffect _effect;
@@ -29,7 +30,8 @@ public sealed class GuitarProcessor
         input = float.IsFinite(input) ? Math.Clamp(input, -8, 8) : 0;
         DspMath.Smooth(ref _inputGain, settings.InputGain);
         DspMath.Smooth(ref _outputGain, settings.OutputGain);
-        float dry = _gate.Process(input * _inputGain, settings.GateThresholdDb);
+        float filtered = _filter.Process(input, settings.HighPassHz);
+        float dry = _gate.Process(filtered * _inputGain, settings.GateThresholdDb);
         var wanted = settings.Enabled ? settings.Effect : GuitarEffect.Clean;
         if (wanted != _effect)
         {
@@ -392,6 +394,23 @@ internal sealed class GuitarReverb
     }
 }
 
+/// <summary>First-order DC/rumble filter. Phase shifts a little, but it is cheap and has no latency.</summary>
+internal sealed class GuitarInputFilter
+{
+    private float _previousInput, _previousOutput, _cutoff = 20;
+
+    public float Process(float input, double highPassHz)
+    {
+        DspMath.Smooth(ref _cutoff, highPassHz, .01f);
+        // y[n] = a * (y[n-1] + x[n] - x[n-1]), a = 1 / (1 + 2*pi*fc/fs)
+        float a = 1f / (1f + 2f * MathF.PI * _cutoff / SoundMixer.SampleRate);
+        float output = a * (_previousOutput + input - _previousInput);
+        _previousInput = input;
+        _previousOutput = float.IsFinite(output) ? output : 0;
+        return _previousOutput;
+    }
+}
+
 /// <summary>Downward expander: opens fast, closes slowly, with hysteresis so a decaying note is not chopped.</summary>
 internal sealed class GuitarGate
 {
@@ -423,7 +442,7 @@ public sealed class GuitarGraph
 {
     private readonly GuitarProcessor _processor = new();
     private GuitarSettings _settings = new(), _block = new();
-    private int _panic, _effectEpoch, _muted;
+    private int _panic, _effectEpoch, _muted, _muteEpoch;
     private float _processedLevel = 1, _cleanLevel, _muteGain = 1;
 
     public bool IsPanicked => Volatile.Read(ref _panic) != 0;
@@ -443,7 +462,13 @@ public sealed class GuitarGraph
     }
     public void SetPanic(bool panic) => Volatile.Write(ref _panic, panic ? 1 : 0);
     /// <summary>Reuses the existing microphone-mute control in guitar mode.</summary>
-    public void SetMuted(bool muted) => Volatile.Write(ref _muted, muted ? 1 : 0);
+    public void SetMuted(bool muted)
+    {
+        if (Volatile.Read(ref _muted) != (muted ? 1 : 0)) Interlocked.Increment(ref _muteEpoch);
+        Volatile.Write(ref _muted, muted ? 1 : 0);
+    }
+    /// <summary>Increments when mute changes so the host can cut a delay/reverb tail instead of muting its input.</summary>
+    public int MuteEpoch => Volatile.Read(ref _muteEpoch);
     public void BeginBlock() => _block = Volatile.Read(ref _settings);
 
     public void Process(float input, out float transmission, out float monitor)
