@@ -9,7 +9,12 @@ public class GuitarTests
     public void CleanIsPassiveAndTakesNoLatency()
     {
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -80 });
+        // "Clean and passive" means the documented 80 Hz high-pass is off too, otherwise the test would be
+        // measuring that filter (-12% at 150 Hz) instead of the chain.
+        graph.Publish(new()
+        {
+            Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -80, HighPassHz = 20
+        });
         graph.BeginBlock();
         for (int i = 0; i < 4800; i++)
         {
@@ -55,7 +60,13 @@ public class GuitarTests
         // Unlike the voice graph, the guitar graph has no way to reach the vocoder/robot/echo chain:
         // the clean tap plus zero-latency effects must reproduce a plain sine.
         var graph = new GuitarGraph();
-        graph.Publish(new() { Enabled = true, ChainVersion = 1, Stages = GuitarStages.None, GateThresholdDb = -80, OutputGain = 1 });
+        // Gate -80 and high-pass 20 Hz mean "off"; the default 80 Hz high-pass is a documented filter and
+        // would cost ~14% of a 196 Hz sine's energy on its own.
+        graph.Publish(new()
+        {
+            Enabled = true, ChainVersion = 1, Stages = GuitarStages.None,
+            GateThresholdDb = -80, HighPassHz = 20, OutputGain = 1
+        });
         graph.BeginBlock();
         double energy = 0;
         for (int i = 0; i < 48000; i++)
