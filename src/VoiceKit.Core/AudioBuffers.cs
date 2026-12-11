@@ -137,6 +137,9 @@ public sealed class AdaptiveReader
         else if (Math.Abs(error) < DeadBand * .4) _correctionDirection = 0;
         double wanted = _correctionDirection * CorrectionRate;
         _correction += Math.Clamp(wanted - _correction, -SlewLimit, SlewLimit);
+        // Never snap the read position here. In shared mode both devices run on the same audio engine
+        // clock, so drift is tiny and the 0.1% range covers it; a hard resync would drop a whole packet,
+        // which is heard as a click. Only the 4x-target safety valve above is allowed to discard audio.
         double correction = _correction;
         Volatile.Write(ref _correction, correction);
         double step = _baseRatio * (1 + correction);

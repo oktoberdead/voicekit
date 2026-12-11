@@ -26,6 +26,7 @@ public sealed class GuitarProcessor
     private readonly GuitarReverb _reverb = new();
     private readonly GuitarGate _gate = new();
     private readonly GuitarInputFilter _filter = new();
+    private readonly GuitarBandLimiter _bandLimit = new();
     private readonly float[] _align = new float[GuitarPitchShifter.MaxSize + 1];
     private int _alignPosition;
     private GuitarStages _active;
@@ -100,8 +101,12 @@ public sealed class GuitarProcessor
         float output = latency + (signal - latency) * (float)settings.Mix;
         if (_fade < FadeSamples) output = _previousDry + (output - _previousDry) * (_fade / (float)FadeSamples);
         _previousDry = latency;
+        // 13 kHz before the drive: anything higher would only be folded back down by the saturation
+        // (folded energy is inharmonic and is heard as crackle). The cabinet's 3.8 kHz low-pass
+        // already makes this inaudible when that slot is on.
+        float band = _bandLimit.Process(output);
         // One declicking limiter at the end of the chain instead of per-stage folding.
-        return DspMath.Limit(ref _ceiling, output * _outputGain);
+        return DspMath.Limit(ref _ceiling, band * _outputGain);
     }
 
     private float LatencyDry(float dry, int delay)
@@ -344,10 +349,45 @@ internal sealed class GuitarBoost
 /// <summary>
 /// Amplifier-style saturation: push, asymmetric clip, then remove the low end that would otherwise
 /// turn chords to mud. Level is compensated so the slider changes character, not loudness.
+/// The nonlinearity runs at 4x the sample rate: a hard tanh at 48 kHz folds everything above 24 kHz
+/// straight back into the audible band, which is heard as crackle on every note.
 /// </summary>
 internal sealed class GuitarDrive
 {
+    /// <summary>
+    /// Polyphase interpolation: <see cref="Phases"/> branches, <see cref="Taps"/> taps each, designing
+    /// <see cref="Length"/> taps at the oversampled rate with the cutoff at the base-rate Nyquist.
+    /// </summary>
+    private const int Phases = 4, Taps = 4, Length = Phases * Taps;
+    private readonly float[] _interpolation = new float[Length];
+    private readonly float[] _decimation = new float[Length];
+    private readonly float[] _input = new float[Taps];
+    private readonly float[] _oversampled = new float[Taps];
+    private const float _shaperTrim = .5f;
     private float _amount, _low, _makeup = 1;
+
+    public GuitarDrive()
+    {
+        double centre = (Length - 1) / 2.0, total = 0;
+        for (int i = 0; i < Length; i++)
+        {
+            double x = (i - centre) / Phases;
+            double sinc = Math.Abs(x) < 1e-9 ? 1 : Math.Sin(Math.PI * x) / (Math.PI * x);
+            double window = .5 - .5 * Math.Cos(2 * Math.PI * i / (Length - 1));
+            _decimation[i] = _interpolation[i] = (float)(sinc * window);
+            total += _interpolation[i];
+        }
+        // Each phase must sum to one, or interpolating a constant would scale it.
+        for (int phase = 0; phase < Phases; phase++)
+        {
+            double branch = 0;
+            for (int tap = 0; tap < Taps; tap++) branch += _interpolation[tap * Phases + phase];
+            for (int tap = 0; tap < Taps; tap++) _interpolation[tap * Phases + phase] /= (float)branch;
+        }
+        double sum = 0;
+        for (int i = 0; i < Length; i++) sum += _decimation[i];
+        for (int i = 0; i < Length; i++) _decimation[i] = (float)(_decimation[i] / sum);
+    }
 
     public float Process(float input, double drive)
     {
@@ -512,6 +552,20 @@ internal sealed class GuitarInputFilter
         _previousInput = input;
         _previousOutput = float.IsFinite(output) ? output : 0;
         return _previousOutput;
+    }
+}
+
+/// <summary>
+/// Two cascaded low-passes at ~13 kHz (about -24 dB/oct): a safety band limit before the saturation.
+/// </summary>
+internal sealed class GuitarBandLimiter
+{
+    private readonly GuitarBiquad _first = new(), _second = new();
+    public float Process(float input)
+    {
+        _first.SetLowPass(13000, .54, SoundMixer.SampleRate);
+        _second.SetLowPass(13000, .54, SoundMixer.SampleRate);
+        return _second.Process(_first.Process(input));
     }
 }
 

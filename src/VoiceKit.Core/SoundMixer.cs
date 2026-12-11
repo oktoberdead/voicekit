@@ -4,6 +4,20 @@ namespace VoiceKit.Core;
 public sealed record AudioClip(Guid Id, float[] Samples);
 public readonly record struct SoundAction(AudioClip? Clip, Guid Id, SoundBehavior Behavior, bool Pressed);
 
+/// <summary>One-pole high-pass, used to keep sub-audio out of the sum that feeds the drive stage.</summary>
+internal sealed class DcBlocker
+{
+    private float _previousInput, _previousOutput;
+    public float Process(float input, int rate)
+    {
+        float coefficient = 2f * MathF.PI * 20f / rate;
+        float output = input - _previousInput + (1 - coefficient) * _previousOutput;
+        _previousInput = input;
+        _previousOutput = float.IsFinite(output) ? output : 0;
+        return _previousOutput;
+    }
+}
+
 public sealed class SoundMixer
 {
     public const int SampleRate = 48000;
@@ -17,6 +31,7 @@ public sealed class SoundMixer
     }
     private readonly Voice[] _voices = Enumerable.Range(0, MaxVoices).Select(_ => new Voice()).ToArray();
     private readonly SpscQueue<SoundAction> _commands = new(128);
+    private readonly DcBlocker _dc = new();
     private int _stop;
     private long _rejected;
     public long RejectedCommands => Interlocked.Read(ref _rejected);
@@ -91,6 +106,9 @@ public sealed class SoundMixer
                 else v.Clip = null;
             }
         }
-        return sum;
+        // Repeated one-shots leave a DC offset (a clip that starts and ends mid-cycle). That step,
+        // amplified by 30 dB in the drive stage, is heard as a thump and then as crackle, so it is
+        // removed here instead of after the distortion.
+        return _dc.Process(sum, SoundMixer.SampleRate);
     }
 }
