@@ -120,6 +120,58 @@ public class AudioBufferTests
         Assert.InRange(ring.Count, 400, 6000);
     }
     [Fact]
+    public void PacingCorrectionDoesNotWobbleThePitch()
+    {
+        // Regression: the reader corrected clock drift per capture packet, which modulated the playback
+        // rate by a few percent and was heard as a permanent vibrato on a sustained note.
+        const double f0 = 997;
+        const double drift = .000694; // capture advances 0.33 samples per 480 slower than playback
+        var ring = new SpscAudioBuffer(48000);
+        var reader = new AdaptiveReader(ring, 48000, 48000, 1920);
+        int produced = 0;
+        double owed = 0;
+        var output = new List<float>();
+        for (int block = 0; block < 200; block++)
+        {
+            owed += 480 - drift * 480;
+            for (int i = 0; i < (int)owed; i++, produced++)
+                ring.Write((float)(.3 * Math.Sin(2 * Math.PI * f0 * produced / 48000)));
+            owed -= (int)owed;
+            for (int i = 0; i < 480; i++) output.Add(reader.Read());
+        }
+        var samples = output.ToArray();
+        // Frequency of every 20 ms window, by locating the sine peak (immune to phase wrap-around).
+        double lowest = double.MaxValue, highest = 0;
+        for (int start = 24000; start + 960 <= samples.Length; start += 480)
+        {
+            double lo = f0 * .97, hi = f0 * 1.03;
+            for (int step = 0; step < 40; step++)
+            {
+                double left = lo + (hi - lo) / 3, right = hi - (hi - lo) / 3;
+                if (Energy(samples, start, left) < Energy(samples, start, right)) lo = left;
+                else hi = right;
+            }
+            double frequency = (lo + hi) / 2;
+            lowest = Math.Min(lowest, frequency);
+            highest = Math.Max(highest, frequency);
+        }
+        // A few cents is inaudible; the old per-packet correction measured 24-36 cents.
+        Assert.InRange(1200 * Math.Log2(highest / lowest), 0, 5);
+        Assert.Equal(0, reader.Resyncs);
+        Assert.Equal(0, reader.Underruns);
+        static double Energy(float[] samples, int start, double frequency)
+        {
+            double sine = 0, cosine = 0;
+            for (int i = 0; i < 960; i++)
+            {
+                double phase = 2 * Math.PI * frequency * i / 48000;
+                sine += samples[start + i] * Math.Sin(phase);
+                cosine += samples[start + i] * Math.Cos(phase);
+            }
+            return sine * sine + cosine * cosine;
+        }
+    }
+    [Fact]
     public void CommandQueueIsBoundedAndMaintainsOrder()
     {
         var queue = new SpscQueue<int>(2);

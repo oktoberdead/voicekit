@@ -37,10 +37,27 @@ public sealed class SpscAudioBuffer
 /// <summary>Bounded, fractional reader with slow occupancy feedback for independent device clocks.</summary>
 public sealed class AdaptiveReader
 {
+    /// <summary>
+    /// Largest resampling offset used to correct drift: 0.1% = 1.7 cents, which is inaudible and enough
+    /// for any real device clock (they differ by a few hundred ppm at most).
+    /// </summary>
+    private const double CorrectionRate = .001;
+    /// <summary>How fast the offset itself may move, per sample (1.7 cents over ~50 ms).</summary>
+    private const double SlewLimit = 9.4e-7;
+    /// <summary>
+    /// Correction only starts when the average fill leaves +/-25% of the target and stops at +/-10%.
+    /// Dead band plus hysteresis is what makes a steady clock settle at exactly zero correction instead
+    /// of chasing the packet sawtooth, which is what modulated the pitch.
+    /// </summary>
+    private const double DeadBand = .25;
+
     private readonly SpscAudioBuffer _buffer;
     private readonly double _baseRatio;
     private readonly int _target, _maxLag;
+    /// <summary>Samples in the fill average: 6000 at 48 kHz is 0.125 s.</summary>
+    private const int FillWindow = 6000;
     private double _fraction, _fill, _correction;
+    private int _fillSamples = 1, _correctionDirection;
     private bool _ready;
     private float _last;
     private int _fade, _starved;
@@ -61,7 +78,15 @@ public sealed class AdaptiveReader
     public double CorrectionPpm => Volatile.Read(ref _correction) * 1_000_000;
     public float Read()
     {
+        // Fill as it was *before* this sample was consumed: measuring after the read makes every level
+        // look one sample low, and the servo then settles with a permanent +2.5% ratio error (a
+        // quarter-tone sharp, which is exactly what the wobble fix initially produced).
         int count = _buffer.Count;
+        // The servo scales its output by 50 and integrates, so the fill estimate must be a long running
+        // mean (0.125 s). A one-pole update turns the sawtooth of the packet arrival into pitch
+        // modulation, and the loop then latches at its correction limit.
+        if (_fillSamples < FillWindow) _fillSamples++;
+        _fill += (count - _fill) / _fillSamples;
         long dropped = _buffer.DroppedSamples;
         if (dropped != _seenDrops)
         {
@@ -98,17 +123,21 @@ public sealed class AdaptiveReader
             }
             _ready = true;
             // Only a real gap (underrun or discarded backlog) fades back in; a slow capture callback
-            // must not cost 5 ms of silence every time it happens.
-            _fade = _resumeSilent ? 0 : 240;
+            // must not cost 5 ms of silence every time it happens, and the first block is silent already.
+            _fade = _resumeSilent || !_started ? 0 : 240;
             _resumeSilent = false;
             _fraction = 0;
         }
-        // Correct drift by resampling, not by jumping: a small correction is inaudible, a discarded
-        // block is not. The smoothed term keeps the steady state stable; the raw term pulls back a
-        // burst quickly, so a late capture callback does not accumulate into a resync.
-        _fill += .00005 * (count - _fill);
-        double error = (count - _target) / (double)_target;
-        double correction = Math.Clamp(error * .05 + (_fill - _target) / _target * .002, -.02, .02);
+        // Correct drift by resampling, but only as much as the average fill demands: a steady clock
+        // ends up at exactly zero offset. Even a few percent of pitch modulation is heard as a wobble
+        // ("a frightened sheep"), so the offset never exceeds 0.1% and moves slowly.
+        double error = (_fill - _target) / _target;
+        if (error > DeadBand) _correctionDirection = 1;
+        else if (error < -DeadBand) _correctionDirection = -1;
+        else if (Math.Abs(error) < DeadBand * .4) _correctionDirection = 0;
+        double wanted = _correctionDirection * CorrectionRate;
+        _correction += Math.Clamp(wanted - _correction, -SlewLimit, SlewLimit);
+        double correction = _correction;
         Volatile.Write(ref _correction, correction);
         double step = _baseRatio * (1 + correction);
         // Do not advance the read position until the sample is actually available. Advancing and then
