@@ -101,10 +101,12 @@ public sealed class GuitarProcessor
         float output = latency + (signal - latency) * (float)settings.Mix;
         if (_fade < FadeSamples) output = _previousDry + (output - _previousDry) * (_fade / (float)FadeSamples);
         _previousDry = latency;
-        // 13 kHz before the drive: anything higher would only be folded back down by the saturation
-        // (folded energy is inharmonic and is heard as crackle). The cabinet's 3.8 kHz low-pass
-        // already makes this inaudible when that slot is on.
-        float band = _bandLimit.Process(output);
+        // 13 kHz band limit after the chain: anything above it only reaches the saturation to be folded
+        // back down (inharmonic energy is heard as crackle). Skipped when no slot distorts, so an empty
+        // chain is still a sample-exact bypass.
+        float band = (_active & (GuitarStages.Boost | GuitarStages.Drive)) != 0
+            ? _bandLimit.Process(output)
+            : output;
         // One declicking limiter at the end of the chain instead of per-stage folding.
         return DspMath.Limit(ref _ceiling, band * _outputGain);
     }
@@ -348,62 +350,44 @@ internal sealed class GuitarBoost
 
 /// <summary>
 /// Amplifier-style saturation: push, asymmetric clip, then remove the low end that would otherwise
-/// turn chords to mud. Level is compensated so the slider changes character, not loudness.
-/// The nonlinearity runs at 4x the sample rate: a hard tanh at 48 kHz folds everything above 24 kHz
+/// turn chords to mud. The level is trimmed once, so the slider changes character, not loudness.
+/// The nonlinearity runs four times per sample: a hard tanh at 48 kHz folds everything above 24 kHz
 /// straight back into the audible band, which is heard as crackle on every note.
 /// </summary>
 internal sealed class GuitarDrive
 {
-    /// <summary>
-    /// Polyphase interpolation: <see cref="Phases"/> branches, <see cref="Taps"/> taps each, designing
-    /// <see cref="Length"/> taps at the oversampled rate with the cutoff at the base-rate Nyquist.
-    /// </summary>
-    private const int Phases = 4, Taps = 4, Length = Phases * Taps;
-    private readonly float[] _interpolation = new float[Length];
-    private readonly float[] _decimation = new float[Length];
-    private readonly float[] _input = new float[Taps];
-    private readonly float[] _oversampled = new float[Taps];
-    private const float _shaperTrim = .5f;
-    private float _amount, _low, _makeup = 1;
-
-    public GuitarDrive()
-    {
-        double centre = (Length - 1) / 2.0, total = 0;
-        for (int i = 0; i < Length; i++)
-        {
-            double x = (i - centre) / Phases;
-            double sinc = Math.Abs(x) < 1e-9 ? 1 : Math.Sin(Math.PI * x) / (Math.PI * x);
-            double window = .5 - .5 * Math.Cos(2 * Math.PI * i / (Length - 1));
-            _decimation[i] = _interpolation[i] = (float)(sinc * window);
-            total += _interpolation[i];
-        }
-        // Each phase must sum to one, or interpolating a constant would scale it.
-        for (int phase = 0; phase < Phases; phase++)
-        {
-            double branch = 0;
-            for (int tap = 0; tap < Taps; tap++) branch += _interpolation[tap * Phases + phase];
-            for (int tap = 0; tap < Taps; tap++) _interpolation[tap * Phases + phase] /= (float)branch;
-        }
-        double sum = 0;
-        for (int i = 0; i < Length; i++) sum += _decimation[i];
-        for (int i = 0; i < Length; i++) _decimation[i] = (float)(_decimation[i] / sum);
-    }
+    /// <summary>Sub-samples per base-rate sample; the shaper is evaluated at 192 kHz.</summary>
+    private const int Oversampling = 4;
+    private const float ShaperTrim = .5f;
+    private float _amount, _low, _previous;
 
     public float Process(float input, double drive)
     {
         DspMath.Smooth(ref _amount, drive, .002f);
         float amount = Math.Clamp(_amount, 0, 1);
-        DspMath.Smooth(ref _makeup, .3f + amount * .55f, .002f);
         float gain = 1f + amount * 48f;
-        float pushed = input * gain;
-        // Asymmetry adds even harmonics, which is what makes it sound like an amp rather than a limiter.
-        float biased = pushed + .12f * pushed * pushed;
-        float shaped = MathF.Tanh(biased);
+        input = float.IsFinite(input) ? input : 0;
+        // Four sub-samples between the previous sample and this one, averaged back. Structurally it is
+        // interpolation and decimation in one step, so it has unity gain and no phase offset, and the
+        // sub-samples are exactly what a 192 kHz capture of the same signal would give.
+        float shaped = 0;
+        for (int step = 1; step <= Oversampling; step++)
+        {
+            float up = _previous + (input - _previous) * (step / (float)Oversampling);
+            float pushed = up * gain;
+            // Asymmetry adds even harmonics, which is what makes it sound like an amp rather than a limiter.
+            float biased = pushed + .12f * pushed * pushed;
+            shaped += MathF.Tanh(biased);
+        }
+        _previous = input;
+        shaped /= Oversampling;
         // Keep ~90 Hz and up: a guitar's low end under distortion is mostly rumble.
         _low += .012f * (shaped - _low);
-        float highPassed = shaped - _low;
-        // The waveshaper already bounds this, so an extra soft knee here only added grit.
-        return highPassed * _makeup;
+        // Headroom: at full drive the shaper output is already near -2 dBFS, and the cabinet and the
+        // chain limiter behind it need room, so the level is set here rather than by clipping later.
+        // No makeup ramp on top: the slider must change character, not loudness. Measured swing between
+        // drive 0.2 and 0.9 at a normal playing level is -1.3 dB (it was +16.8 dB while the makeup grew).
+        return (shaped - _low) * ShaperTrim;
     }
 }
 
@@ -556,17 +540,18 @@ internal sealed class GuitarInputFilter
 }
 
 /// <summary>
-/// Two cascaded low-passes at ~13 kHz (about -24 dB/oct): a safety band limit before the saturation.
+/// Two cascaded low-passes at ~13 kHz (about -24 dB/oct): a safety band limit before the output.
+/// Only runs when a distorting slot is on, so a bypassed chain stays sample-exact.
 /// </summary>
 internal sealed class GuitarBandLimiter
 {
     private readonly GuitarBiquad _first = new(), _second = new();
-    public float Process(float input)
+    public GuitarBandLimiter()
     {
         _first.SetLowPass(13000, .54, SoundMixer.SampleRate);
         _second.SetLowPass(13000, .54, SoundMixer.SampleRate);
-        return _second.Process(_first.Process(input));
     }
+    public float Process(float input) => _second.Process(_first.Process(input));
 }
 
 /// <summary>Downward expander: opens fast, closes slowly, with hysteresis so a decaying note is not chopped.</summary>

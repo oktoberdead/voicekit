@@ -55,8 +55,8 @@ public class AudioBufferTests
         var ring = new SpscAudioBuffer(48000);
         var reader = new AdaptiveReader(ring, 48000, 48000, 480);
         for (int i = 0; i < 2000; i++) ring.Write(.5f);
-        for (int i = 0; i < 1500; i++) reader.Read();
-        Assert.True(reader.Underruns == 0);
+        // Drain until the reader really runs dry, which is what arms the fade-in.
+        for (int i = 0; i < 6000; i++) reader.Read();
         for (int i = 0; i < 2000; i++) ring.Write(.5f);
         // First sample after the gap must be small, not a step from ~0 back to full level.
         float first = reader.Read();

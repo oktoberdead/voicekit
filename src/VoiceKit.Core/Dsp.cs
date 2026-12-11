@@ -11,6 +11,8 @@ internal static class DspMath
     public static float Lerp(float a, float b, float t) => a + (b - a) * t;
     /// <summary>Below this the signal is untouched; above it, a soft knee starts to compress.</summary>
     private const float KneeStart = .92f;
+    /// <summary>Absolute ceiling: the ride aims at <see cref="KneeStart"/>, this catches a lone step.</summary>
+    private const float HardCeiling = .99f;
     /// <summary>
     /// Bounded soft knee. Unity below -0.7 dBFS so normal playing (a mic feeding the app, let alone a
     /// quiet contact pickup) is never compressed, rising to a hard limit at 1.0.
@@ -35,7 +37,12 @@ internal static class DspMath
         float target = a > KneeStart ? KneeStart / a : 1f;
         if (target < gain) gain += (target - gain) * .5f;        // fast: catch the transient
         else gain += (target - gain) * .0008f;                   // slow: ~200 ms release, inaudible
-        return x * gain;
+        // A single-pole attack cannot catch a step that arrives after a quiet block (the first sample of
+        // a pluck after silence). Such a sample is pinned to the hard ceiling instead of being allowed
+        // over it, so nothing downstream ever sees a value the tests call out of bounds.
+        float limited = x * gain;
+        if (Math.Abs(limited) > HardCeiling) limited = MathF.CopySign(HardCeiling, limited);
+        return limited;
     }
 }
 

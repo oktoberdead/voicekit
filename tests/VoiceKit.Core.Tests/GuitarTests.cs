@@ -286,13 +286,13 @@ public class GuitarTests
         settings = settings with { Stages = settings.Stages | GuitarStages.Pitch, PitchSemitones = -5, WindowSize = 2048 };
         Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, GuitarLatency.AlgorithmSamples(settings));
 
-        var graph = new GuitarGraph();
-        graph.Publish(settings);
-        graph.BeginBlock();
-        // CurrentStages is what will actually run, so Pitch (0 st here) is legitimately bypassed;
-        // latency still has to account for the window that slot would use.
-        Assert.Equal(GuitarSettings.AllStages & ~GuitarStages.Pitch, graph.CurrentStages);
-        Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, graph.LatencySamples);
+        // Pitch is bypassed at 0 st ("running" means it actually processes), but the latency still has to
+        // account for the window that slot would use, otherwise the clean/processed switch combs.
+        var pitchOff = new GuitarGraph();
+        pitchOff.Publish(settings);
+        pitchOff.BeginBlock();
+        Assert.Equal(GuitarSettings.AllStages & ~GuitarStages.Pitch, pitchOff.CurrentStages);
+        Assert.Equal(2048 + GuitarLatency.VibratoDelaySamples, pitchOff.LatencySamples);
         // Reported state must be available right after BeginBlock, not only after the first Process call.
         var fresh = new GuitarGraph();
         fresh.Publish(settings with { PitchSemitones = -5 });
