@@ -155,10 +155,11 @@
      <Slider x:Name="GuitarHighPass" Minimum="20" Maximum="400"/>
      <TextBlock TextWrapping="Wrap" Foreground="#CDD9E5" Text="Первый порядок, без задержки, работает до гейта. 80–120 Гц убирает гул стола и ветер от перегородок; для акустики не поднимай выше ~150 Гц, иначе пропадёт тело инструмента."/>
      <DockPanel><TextBlock Text="Усиление входа"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarInput, Path=Value, StringFormat=F2}"/></DockPanel>
-     <Slider x:Name="GuitarInput" Minimum="0" Maximum="8"/>
+     <Slider x:Name="GuitarInput" Minimum="0" Maximum="18"/>
      <DockPanel><TextBlock Text="Усиление выхода"/><TextBlock HorizontalAlignment="Right" Text="{Binding ElementName=GuitarOutput, Path=Value, StringFormat=F2}"/></DockPanel>
      <Slider x:Name="GuitarOutput" Minimum="0" Maximum="2"/>
      <TextBlock TextWrapping="Wrap" Foreground="#CDD9E5" Text="Гейт открывается быстро, закрывается плавно, чтобы не обрезать затухающую струну. Drive усиливает остаток шума на 20–30 дБ, поэтому порог ставь чуть выше шумового пола: каждые −10 дБ порога — это лишний шум, который перегружает драйв."/>
+     <TextBlock TextWrapping="Wrap" Foreground="#FFE0A6" Text="Контактный капсюль на деке на 20–30 дБ тише микрофона: поднимай «Усиление входа» до 8–18, а не Drive. Drive шумит и красит, вход только поднимает уровень до рабочего, и потолок теперь на −0.7 dBFS, так что запас есть."/>
      <TextBlock TextWrapping="Wrap" Foreground="#FFE0A6" Text="Шум убирается до цепочки, а не после: чистый тракт в наушниках (галочка «Слушать чистый микрофон») идёт мимо эффектов, поэтому если шум слышен и там — проблема в микрофоне/усилении, а не в педалях."/>
     </StackPanel></GroupBox>
     <GroupBox Header="Прослушивание в наушниках"><StackPanel>

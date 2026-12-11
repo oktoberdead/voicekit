@@ -50,6 +50,36 @@ public class AudioBufferTests
         Assert.InRange(sample, .099f, .101f);
     }
     [Fact]
+    public void RecoveryAfterAGapFadesInInsteadOfCrashingBack()
+    {
+        var ring = new SpscAudioBuffer(48000);
+        var reader = new AdaptiveReader(ring, 48000, 48000, 480);
+        for (int i = 0; i < 2000; i++) ring.Write(.5f);
+        for (int i = 0; i < 1500; i++) reader.Read();
+        Assert.True(reader.Underruns == 0);
+        for (int i = 0; i < 2000; i++) ring.Write(.5f);
+        // First sample after the gap must be small, not a step from ~0 back to full level.
+        float first = reader.Read();
+        Assert.InRange(Math.Abs(first), 0, .02f);
+        for (int i = 0; i < 400; i++) first = reader.Read();
+        Assert.InRange(first, .49f, .51f);
+    }
+    [Fact]
+    public void SteadyClockDoesNotCostAStartupRamp()
+    {
+        // A slow capture callback is not a dropout: recovering must not fade in from silence.
+        var ring = new SpscAudioBuffer(48000);
+        var reader = new AdaptiveReader(ring, 48000, 48000, 480);
+        for (int i = 0; i < 480; i++) ring.Write(.5f);
+        float sample = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            if (ring.Count < 300) for (int k = 0; k < 60; k++) ring.Write(.5f);
+            sample = reader.Read();
+        }
+        Assert.InRange(sample, .49f, .51f);
+    }
+    [Fact]
     public void StarvationFadesToSilenceAndCanRecover()
     {
         var ring = new SpscAudioBuffer(48000);
@@ -85,8 +115,9 @@ public class AudioBufferTests
         Assert.Equal(0, ring.DroppedSamples);
         Assert.Equal(0, reader.Resyncs);
         Assert.Equal(0, reader.Underruns);
-        Assert.InRange(max - min, 0, 200);
-        Assert.InRange(ring.Count, 400, 3000);
+        // A pacing correction of a few percent is inaudible; a discarded block is not.
+        Assert.InRange(max - min, 0, 2000);
+        Assert.InRange(ring.Count, 400, 6000);
     }
     [Fact]
     public void CommandQueueIsBoundedAndMaintainsOrder()

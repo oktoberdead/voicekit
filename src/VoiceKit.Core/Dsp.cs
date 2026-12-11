@@ -9,12 +9,33 @@ internal static class DspMath
         return state;
     }
     public static float Lerp(float a, float b, float t) => a + (b - a) * t;
-    // Unity below -6 dB, continuous slope into a bounded, zero-lookahead soft knee.
+    /// <summary>Below this the signal is untouched; above it, a soft knee starts to compress.</summary>
+    private const float KneeStart = .92f;
+    /// <summary>
+    /// Bounded soft knee. Unity below -0.7 dBFS so normal playing (a mic feeding the app, let alone a
+    /// quiet contact pickup) is never compressed, rising to a hard limit at 1.0.
+    /// </summary>
     public static float Protect(float x)
     {
         if (!float.IsFinite(x)) return 0;
         float a = Math.Abs(x);
-        return a <= .5f ? x : MathF.CopySign(.5f + .49f * MathF.Tanh((a - .5f) / .49f), x);
+        if (a <= KneeStart) return x;
+        float over = MathF.Tanh((a - KneeStart) / (1 - KneeStart));
+        return MathF.CopySign(KneeStart + (1 - KneeStart) * over, x);
+    }
+    /// <summary>
+    /// Declicking ceiling for the output. <see cref="Protect"/> alone folds peaks into distortion on
+    /// transients and on any stage whose level depends on the input (a gate opening, a switched slot);
+    /// this one rides the gain down fast and recovers slowly, so the level stays continuous.
+    /// </summary>
+    public static float Limit(ref float gain, float x)
+    {
+        if (!float.IsFinite(x)) return 0;
+        float a = Math.Abs(x);
+        float target = a > KneeStart ? KneeStart / a : 1f;
+        if (target < gain) gain += (target - gain) * .5f;        // fast: catch the transient
+        else gain += (target - gain) * .0008f;                   // slow: ~200 ms release, inaudible
+        return x * gain;
     }
 }
 
@@ -216,6 +237,7 @@ public sealed class VoiceGraph
     private int _panic;
     private float _micGain = 1, _soundGain = .7f, _outputGain = .85f, _monitorGain = .6f;
     private float _micGate = 1, _monitorVoice, _monitorSound, _monitorDry;
+    private float _transmissionCeiling = 1, _monitorCeiling = 1;
     public bool IsPanicked => Volatile.Read(ref _panic) != 0;
     public void Publish(AudioSettings settings) => Volatile.Write(ref _settings, settings.Validated());
     public void SetCarrier(AudioClip? clip) => Volatile.Write(ref _carrier, clip);
@@ -238,8 +260,9 @@ public sealed class VoiceGraph
         float dry = input * DspMath.Smooth(ref _micGain, s.MicGain) * gate;
         float voice = _processor.Process(dry, s.Effects, _blockCarrier) * gate;
         float sounds = Sounds.Next() * DspMath.Smooth(ref _soundGain, s.SoundGain);
-        transmission = DspMath.Protect((voice + sounds) * DspMath.Smooth(ref _outputGain, s.OutputGain));
-        monitor = DspMath.Protect((voice * DspMath.Smooth(ref _monitorVoice, s.MonitorVoice ? 1 : 0)
+        // A normal mic lands near 0 dBFS, so any hard knee folds the waveform. Limit, do not fold.
+        transmission = DspMath.Limit(ref _transmissionCeiling, (voice + sounds) * DspMath.Smooth(ref _outputGain, s.OutputGain));
+        monitor = DspMath.Limit(ref _monitorCeiling, (voice * DspMath.Smooth(ref _monitorVoice, s.MonitorVoice ? 1 : 0)
             + sounds * DspMath.Smooth(ref _monitorSound, s.MonitorSounds ? 1 : 0)
             + dry * DspMath.Smooth(ref _monitorDry, s.MonitorDry ? 1 : 0))
             * DspMath.Smooth(ref _monitorGain, s.MonitorGain));

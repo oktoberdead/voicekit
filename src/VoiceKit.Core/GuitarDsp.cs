@@ -30,7 +30,7 @@ public sealed class GuitarProcessor
     private int _alignPosition;
     private GuitarStages _active;
     private int _fade = FadeSamples;
-    private float _inputGain = 1, _outputGain = 1, _previousDry;
+    private float _inputGain = 1, _outputGain = 1, _previousDry, _ceiling = 1;
 
     /// <summary>Slots the audio thread is running right now.</summary>
     public GuitarStages CurrentStages => _active;
@@ -100,7 +100,8 @@ public sealed class GuitarProcessor
         float output = latency + (signal - latency) * (float)settings.Mix;
         if (_fade < FadeSamples) output = _previousDry + (output - _previousDry) * (_fade / (float)FadeSamples);
         _previousDry = latency;
-        return DspMath.Protect(output * _outputGain);
+        // One declicking limiter at the end of the chain instead of per-stage folding.
+        return DspMath.Limit(ref _ceiling, output * _outputGain);
     }
 
     private float LatencyDry(float dry, int delay)
@@ -336,7 +337,7 @@ internal sealed class GuitarBoost
         DspMath.Smooth(ref _level, level, .002f);
         float gain = 1f + _amount * 7f;             // up to +18 dB into the next stage
         float shaped = MathF.Tanh(input * gain / 1.5f) * 1.5f; // gentle knee, still mostly clean
-        return DspMath.Protect(shaped * _level);
+        return shaped * _level;
     }
 }
 
@@ -361,7 +362,8 @@ internal sealed class GuitarDrive
         // Keep ~90 Hz and up: a guitar's low end under distortion is mostly rumble.
         _low += .012f * (shaped - _low);
         float highPassed = shaped - _low;
-        return DspMath.Protect(highPassed * _makeup);
+        // The waveshaper already bounds this, so an extra soft knee here only added grit.
+        return highPassed * _makeup;
     }
 }
 
@@ -545,7 +547,9 @@ public sealed class GuitarGraph
     private readonly GuitarProcessor _processor = new();
     private GuitarSettings _settings = new(), _block = new();
     private int _panic, _effectEpoch, _muted, _muteEpoch;
-    private float _processedLevel = 1, _cleanLevel, _muteGain = 1;
+    // _armed starts at unity so a steady graph (tests, first block) is not faded in from silence.
+    private float _processedLevel = 1, _cleanLevel, _muteGain = 1, _monitorCeiling = 1;
+    private int _armed = 480;
 
     public bool IsPanicked => Volatile.Read(ref _panic) != 0;
     /// <summary>Slots the next block will run; valid immediately after BeginBlock.</summary>
@@ -577,8 +581,10 @@ public sealed class GuitarGraph
     public void Process(float input, out float transmission, out float monitor)
     {
         var s = _block;
+        // Panic silences instantly; coming back must be a ramp, not a step into the delay line.
         if (IsPanicked)
         {
+            _armed = 0;
             transmission = monitor = 0;
             return;
         }
@@ -589,8 +595,12 @@ public sealed class GuitarGraph
         float clean = input * gate;
         DspMath.Smooth(ref _processedLevel, s.MonitorProcessed ? 1 : 0, .002f);
         DspMath.Smooth(ref _cleanLevel, s.MonitorClean ? 1 : 0, .002f);
-        transmission = DspMath.Protect(processed);
+        // After a stream restart or a resync the reader starts from a stale, faded state. Ramp the
+        // output up over a few milliseconds instead of letting the first block crash in.
+        _armed = Math.Min(480, _armed + 1);
+        transmission = processed * (_armed / 480f);
         // Headphone gain (routes tab) is applied by the host, just like in the voice path.
-        monitor = DspMath.Protect(processed * _processedLevel + clean * _cleanLevel);
+        // The clean tap is raw input, so the sum needs the declicking limiter, not a folding knee.
+        monitor = DspMath.Limit(ref _monitorCeiling, processed * _processedLevel + clean * _cleanLevel);
     }
 }

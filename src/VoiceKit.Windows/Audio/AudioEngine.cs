@@ -92,7 +92,11 @@ public sealed class AudioEngine : IDisposable
             _captureBuffer = new(_captureRate);
             // Guitar mode trades queue margin for latency: diagnostics still show underruns/resyncs,
             // and raising the buffer setting restores the full target for a struggling machine.
-            int targetCapture = _guitar ? Math.Max(_captureRate / 100, _captureRate * bufferMs / 2000) : _captureRate * bufferMs / 1000;
+            // One UI step of buffer has to cover two clocks (capture and output) that drift apart and
+            // the OS scheduler's worst-case callback delay. A quarter of the setting is too thin: any
+            // hiccup starves the reader, and GuitarGraph fades in at -120 dB after a resync, which is
+            // heard as a rasp, not as a gap. Spend the latency once, hear the guitar instead.
+            int targetCapture = _captureRate * bufferMs / 1000 + _captureRate / 100;
             _captureReader = new(_captureBuffer, _captureRate, SoundMixer.SampleRate, targetCapture);
             if (!string.IsNullOrEmpty(settings.MonitorId))
             {
@@ -100,7 +104,7 @@ public sealed class AudioEngine : IDisposable
                 if (_guitar && _monitorDevice.FriendlyName.Contains("CABLE", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Прослушивание гитары не может идти в VB-CABLE: выбери наушники.");
                 _monitorBuffer = new(SoundMixer.SampleRate);
-                int targetMonitor = _guitar ? Math.Max(SoundMixer.SampleRate / 100, SoundMixer.SampleRate * bufferMs / 2000) : SoundMixer.SampleRate * bufferMs / 1000;
+                int targetMonitor = SoundMixer.SampleRate * bufferMs / 1000 + SoundMixer.SampleRate / 100;
                 _monitorReader = new(_monitorBuffer, SoundMixer.SampleRate, SoundMixer.SampleRate, targetMonitor);
                 _monitor = new WasapiOut(_monitorDevice, AudioClientShareMode.Shared, true, bufferMs);
                 _monitor.Init(new MonitorProvider(this).ToWaveProvider());
@@ -143,12 +147,17 @@ public sealed class AudioEngine : IDisposable
     }
     private sealed class MasterProvider(AudioEngine owner) : ISampleProvider
     {
-        // Same bounded soft knee as the voice path; DspMath is internal to VoiceKit.Core.
-        private static float Protect(float value)
+        // Same declicking ceiling as VoiceKit.Core's DspMath.Limit, which is internal to that assembly.
+        // Last resort only: the graphs already limit their own output, so this should idle near unity.
+        private float _transmissionGain = 1;
+        private static float Ceiling(ref float gain, float value)
         {
             if (!float.IsFinite(value)) return 0;
             float magnitude = Math.Abs(value);
-            return magnitude <= .5f ? value : MathF.CopySign(.5f + .49f * MathF.Tanh((magnitude - .5f) / .49f), value);
+            float target = magnitude > .92f ? .92f / magnitude : 1f;
+            if (target < gain) gain += (target - gain) * .5f;
+            else gain += (target - gain) * .0008f;
+            return value * gain;
         }
         public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(SoundMixer.SampleRate, 2);
         public int Read(float[] buffer, int offset, int count)
@@ -178,7 +187,9 @@ public sealed class AudioEngine : IDisposable
                     if (purge && Math.Abs(input) > .02f) purge = false;
                     if (owner.Graph.IsPanicked || owner.Guitar.IsPanicked) { buffer[i] = buffer[i + 1] = 0; owner._monitorBuffer?.Write(0); continue; }
                     owner.Guitar.Process(input, out float output, out float monitor);
-                    monitor = Protect(monitor * owner._guitarMonitor);
+                    // The monitor tap already went through the graph's limiter; a second one only costs level.
+                    monitor *= owner._guitarMonitor;
+                    output = Ceiling(ref _transmissionGain, output);
                     if (purge) { output = 0; monitor = 0; }
                     outputPeak = Math.Max(outputPeak, Math.Abs(output));
                     buffer[i] = buffer[i + 1] = output;
@@ -193,6 +204,7 @@ public sealed class AudioEngine : IDisposable
                 {
                     float input = owner._captureReader!.Read();
                     owner.Graph.Process(input, out float output, out float monitor);
+                    output = Ceiling(ref _transmissionGain, output);
                     inputPeak = Math.Max(inputPeak, Math.Abs(input));
                     outputPeak = Math.Max(outputPeak, Math.Abs(output));
                     buffer[i] = buffer[i + 1] = output;

@@ -130,7 +130,7 @@ public sealed record GuitarSettings
         ReverbMix = Safe(ReverbMix, 0, 1, .3),
         GateThresholdDb = Safe(GateThresholdDb, -80, -30, -60),
         HighPassHz = Safe(HighPassHz, 20, 400, 80),
-        InputGain = Safe(InputGain, 0, 8, 1),
+        InputGain = Safe(InputGain, 0, 18, 1),
         OutputGain = Safe(OutputGain, 0, 2, 1),
         Effect = Enum.IsDefined(Effect) ? Effect : GuitarEffect.Clean
     };

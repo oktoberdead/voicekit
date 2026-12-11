@@ -43,7 +43,8 @@ public sealed class AdaptiveReader
     private double _fraction, _fill, _correction;
     private bool _ready;
     private float _last;
-    private int _fade;
+    private int _fade, _starved;
+    private bool _started, _resumeSilent;
     private long _underruns, _resyncs, _seenDrops;
     public AdaptiveReader(SpscAudioBuffer buffer, int inputRate, int outputRate, int targetSamples)
     {
@@ -71,37 +72,59 @@ public sealed class AdaptiveReader
             _ready = false;
             _fraction = 0;
             _fill = _target;
+            _resumeSilent = _started;
+            _fade = 0;
             Interlocked.Increment(ref _resyncs);
             return _last *= .98f;
         }
         if (count > _maxLag)
         {
+            // Safety valve only (4x the target backlog): drop the oldest audio, but keep the output
+            // ramp where it is instead of fading back in from silence.
             _buffer.Advance(count - _target);
             count = _target;
             _fraction = 0;
             _fill = _target;
-            _fade = 0;
             Interlocked.Increment(ref _resyncs);
         }
         if (!_ready)
         {
-            if (count < _target) return _last *= .98f;
+            if (count < _target)
+            {
+                // Filling at startup is not a dropout; starving after playback started is.
+                _fade = 0;
+                if (_started && _starved++ == 480) Interlocked.Increment(ref _underruns);
+                return _last *= .98f;
+            }
             _ready = true;
-            _fade = 0;
+            // Only a real gap (underrun or discarded backlog) fades back in; a slow capture callback
+            // must not cost 5 ms of silence every time it happens.
+            _fade = _resumeSilent ? 0 : 240;
+            _resumeSilent = false;
             _fraction = 0;
         }
-        // Low pass the sawtooth created by capture packets; adjust within +/- 0.5%.
+        // Correct drift by resampling, not by jumping: a small correction is inaudible, a discarded
+        // block is not. The smoothed term keeps the steady state stable; the raw term pulls back a
+        // burst quickly, so a late capture callback does not accumulate into a resync.
         _fill += .00005 * (count - _fill);
-        double correction = Math.Clamp((_fill - _target) / _target * .002, -.005, .005);
+        double error = (count - _target) / (double)_target;
+        double correction = Math.Clamp(error * .05 + (_fill - _target) / _target * .002, -.02, .02);
         Volatile.Write(ref _correction, correction);
         double step = _baseRatio * (1 + correction);
+        // Do not advance the read position until the sample is actually available. Advancing and then
+        // returning silence skips audio, which is exactly what a dropout sounds like.
         int advance = (int)(_fraction + step);
-        if (count < Math.Max(2, advance + 1))
+        if (count < advance + 1)
         {
-            _ready = false;
-            Interlocked.Increment(ref _underruns);
+            // Underrun: hold the last sample, fade it down, and count it only when the starved state
+            // persists for a while, so a single short tap is not reported as an audible dropout.
+            _fade = 0;
+            _resumeSilent = true;
+            if (_started && _starved++ == 480) Interlocked.Increment(ref _underruns);
             return _last *= .98f;
         }
+        _starved = 0;
+        _started = true;
         float value = _buffer.Peek(0) + (_buffer.Peek(1) - _buffer.Peek(0)) * (float)_fraction;
         _fraction += step;
         _buffer.Advance((int)_fraction);
