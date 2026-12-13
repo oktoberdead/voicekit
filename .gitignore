@@ -10,3 +10,12 @@ artifacts/
 node_modules/
 playwright-report/
 test-results/
+
+# User-supplied audio samples for diagnostics: keep them out of the repo history.
+diagnostics/*
+!diagnostics/README.md
+diagnostics/*.ogg
+diagnostics/*.oga
+diagnostics/*.opus
+diagnostics/*.wav
+diagnostics/*.m4a
