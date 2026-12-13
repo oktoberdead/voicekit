@@ -56,6 +56,9 @@ def report(name, x):
     print(f"\n=== {name}  ({len(x)/SR_TARGET:.2f} s, {len(x)} samples)")
     peak = np.max(np.abs(x)); rms = np.sqrt(np.mean(x**2))
     print(f"  peak {db(peak):+.1f} dBFS   rms {db(rms):+.1f} dBFS   crest {db(peak/rms):.1f} dB   DC {np.mean(x):+.5f}")
+    if peak > 1.0:
+        print("  !! пик выше 0 dBFS: файл уже клиппирован при записи или перекодирован; считаем")
+        print("     это верхней оценкой, а не точным уровнем.")
     # 1. Клиппинг и «прилипание» к потолку.
     hot = np.sum(np.abs(x) >= 0.985)
     print(f"  samples at ceiling (>=.985): {hot}")
@@ -110,6 +113,7 @@ def report(name, x):
                 print(f"    ... {near}/{len(gaps)} gaps are ~{period} ms: block/periodic artefact, not the mic")
     else:
         print()
+    diagnose_clipping(x)
     # 4. Спектр: где энергия и насколько она «гладкая».
     n = 1 << 15
     f = np.fft.rfftfreq(n, 1 / SR_TARGET)
@@ -146,6 +150,26 @@ def compare(a, b, fa, fb, na, nb):
         d = at(pb, fb_, hz) - at(pa, fa_, hz)
         bar = "#" * min(int(abs(d)), 40)
         print(f"  {hz:5d} Hz  {d:+6.1f} dB  {bar}")
+
+def diagnose_clipping(x):
+    """Потолок и атаки лимитера: главный источник "хруста" на громком входе."""
+    a = np.abs(x)
+    print(f"  выше 0.92 (начало мягкого колена): {np.sum(a >= .92)} samples"
+          f" ({100*np.mean(a >= .92):.3f}%)")
+    # Сколько времени сигнал провёл в колене и сколько раз лимитер входил в атаку.
+    gain, attacks, in_knee = 1.0, 0, 0
+    for v in a:
+        t = .92 / v if v > .92 else 1.0
+        if t < gain:
+            attacks += 1
+        gain += (t - gain) * (.5 if t < gain else .0008)
+        if v * gain > .999:
+            in_knee += 1
+    print(f"  атак лимитера: {attacks}, сэмплов на жёстком потолке: {in_knee}")
+    if np.max(a) > 0.85:
+        print("  !! вход слишком громкий: включите AGC/усиление Windows 0-10% или уменьшите")
+        print("     MicGain/OutputGain, пока пик не опустится к -12..-6 dBFS (IN на панели)")
+
 
 def main(paths):
     data = [(p.rsplit('/', 1)[-1], load(p)) for p in paths]
